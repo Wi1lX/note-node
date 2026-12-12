@@ -1,0 +1,10 @@
+import { JSDOM } from 'jsdom';
+import { marked } from 'marked';
+import DOMPurify from 'dompurify';
+const dom = new JSDOM('');
+const pure = DOMPurify(dom.window);
+const md = ['# 标题','','- 第一项','- 第二项','','正文段落一','正文段落二','正文段落三'].join('\n');
+console.log('MARKED OUTPUT:');
+console.log(marked.parse(md, { breaks: true, gfm: true }));
+console.log('PURIFIED:');
+console.log(pure.sanitize(marked.parse(md, { breaks: true, gfm: true }), { USE_PROFILES: { html: true } }));

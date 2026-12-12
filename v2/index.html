@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Node v2 · 节点层</title>
+<link rel="stylesheet" href="./styles.css"/>
+</head>
+<body>
+<div id="app">
+  <aside id="rail">
+    <div class="brand">Node<span>v2</span></div>
+    <button id="addText" class="tool"><b>＋</b><span>文字</span></button>
+    <button id="addImage" class="tool"><b>▧</b><span>图片</span></button>
+    <input id="fileInput" type="file" accept="image/*" multiple hidden/>
+    <div class="sep"></div>
+    <button id="toggleDemo" class="tool"><b>◫</b><span>示例</span></button>
+  </aside>
+  <main id="stage">
+    <div id="canvas"></div>
+    <div id="status">
+      <span id="statNodes">0 节点</span>
+      <span class="dot">·</span>
+      <span id="statImages">0 图片</span>
+      <span class="dot">·</span>
+      <span id="statSel">未选中</span>
+    </div>
+  </main>
+</div>
+<script src="./node_modules/marked/marked.min.js"></script>
+<script src="./node_modules/dompurify/dist/purify.min.js"></script>
+<script type="module" src="./src/app.js"></script>
+</body>
+</html>

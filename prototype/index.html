@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Node 原型 · 自由画布</title>
+<link rel="stylesheet" href="style.css"/>
+</head>
+<body>
+<div id="app">
+  <aside id="rail">
+    <div class="brand"><span class="dot"></span>Node</div>
+    <button class="tool" data-act="addText" title="新建文本卡 (T)"><span class="ico">▣</span>文本</button>
+    <button class="tool" data-act="addNote" title="新建便签 (N)"><span class="ico">▤</span>便签</button>
+    <button class="tool" data-act="addContent" title="图文卡片：Markdown + 图片 (C)"><span class="ico">◨</span>图文</button>
+    <button class="tool" data-act="addImage" title="新建图片卡 (I)"><span class="ico">▧</span>图片</button>
+    <button class="tool" data-act="addGroup" title="成组 (G)"><span class="ico">▢</span>成组</button>
+    <div class="rail-sep"></div>
+    <button class="tool" data-act="connect" title="连接: 选中起点后按 L，再点终点"><span class="ico">↗</span>连线</button>
+    <button class="tool" data-act="undo" title="撤销 Ctrl+Z"><span class="ico">↶</span></button>
+    <button class="tool" data-act="redo" title="重做 Ctrl+Shift+Z"><span class="ico">↷</span></button>
+  </aside>
+
+  <main id="stage">
+    <div id="viewport">
+      <svg id="edges"></svg>
+      <div id="nodes"></div>
+    </div>
+
+    <div id="hint" class="hint">
+      <b>操作提示</b>
+      <span>拖空白平移 · 滚轮缩放 · 点选 / Shift 框选 · 拖卡片移动 · 右下角拖拽改大小</span>
+      <span>双击卡片编辑文字 · <kbd>L</kbd> 连线模式 · <kbd>Delete</kbd> 删除 · <kbd>Ctrl</kbd>+<kbd>D</kbd> 复制</span>
+      <button id="hintClose">知道了</button>
+    </div>
+
+    <div id="toolbar" class="floatbar">
+      <button data-act="alignLeft" title="左对齐">⇤ 左对齐</button>
+      <button data-act="alignRight" title="右对齐">右对齐 ⇥</button>
+      <button data-act="alignTop" title="顶对齐">⇧ 顶对齐</button>
+      <button data-act="centerH" title="水平等距">≣ 横等距</button>
+      <button data-act="centerV" title="垂直等距">≡ 纵等距</button>
+      <button data-act="sameSize" title="统一尺寸">▭ 同尺寸</button>
+      <button data-act="group" title="成组 (G)">⧉ 成组</button>
+      <button data-act="delete" title="删除 (Delete)">🗑 删除</button>
+    </div>
+
+    <div id="statusbar" class="statusbar">
+      <span id="zoomLabel">100%</span>
+      <button id="zoomOut">−</button>
+      <button id="zoomIn">＋</button>
+      <button id="zoomFit">适应</button>
+      <span class="sb-sep"></span>
+      <span id="selLabel">未选中</span>
+      <span class="sb-sep"></span>
+      <button id="demo">载入示例</button>
+      <button id="clear">清空</button>
+      <button id="exportBtn">导出 JSON</button>
+    </div>
+  </main>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

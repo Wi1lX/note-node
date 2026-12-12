@@ -1,0 +1,11 @@
+import fs from "node:fs";
+import vm from "node:vm";
+const ctx = {};
+vm.createContext(ctx);
+vm.runInContext(fs.readFileSync("markdown.js","utf8") + "\n;globalThis.md2html=md2html;globalThis.contentIntact=contentIntact;", ctx);
+const BT = String.fromCharCode(96);
+const md = ["# 露营计划","","- 帐篷 ×1","- **气罐** ×2","",BT+BT+BT+"bash","pnpm install","列 1 | 列 2","--- | ---","a | b",BT+BT+BT,"","正文一段，含 "+BT+"行内代码"+BT+" 和 *斜体*。"].join("\n");
+console.log("INTACT:", ctx.contentIntact(md));
+console.log("INTACT2:", ctx.contentIntact("- 项目甲\n- 项目乙\n\n**重点**内容"));
+console.log("INTACT3(should be false, 未闭合围栏):", ctx.contentIntact("# 标题\n\n内容"));
+console.log("HTML head:", ctx.md2html(md).slice(0, 160));

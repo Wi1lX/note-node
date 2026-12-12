@@ -1,0 +1,85 @@
+{
+  "schemaVersion": 1,
+  "authoritySchema": "tavernweave/project-orchestration/v1",
+  "projectId": "note-node",
+  "title": "节点笔记 Node",
+  "profile": "single-blueprint",
+  "state": "brainstorm-candidate",
+  "authorityFile": "总设计案.md",
+  "nextFile": "NEXT.md",
+  "blueprintPolicy": {
+    "masterFile": "项目实现步骤蓝图.md",
+    "maxDepth": 1,
+    "maxChildren": 0,
+    "runtimePersistentBlueprintBudget": 0,
+    "blueprints": [
+      {
+        "id": "BP-ROOT",
+        "path": "项目实现步骤蓝图.md",
+        "parentId": null,
+        "depth": 1,
+        "status": "candidate"
+      }
+    ]
+  },
+  "runtimeRefinementPolicy": {
+    "trigger": "observed-problem-or-failed-exit-condition",
+    "maxDepth": 1,
+    "maxOpenBranches": 1,
+    "persistent": false,
+    "mayExpandProductScope": false,
+    "mustReturnToParent": true
+  },
+  "runtimeRefinements": [],
+  "discussionDirections": [
+    {
+      "id": "D-01",
+      "topic": "项目定位与承载面",
+      "level": "foundational",
+      "roundLimit": 4,
+      "roundsUsed": 4,
+      "status": "frozen",
+      "decisionIds": [
+        "D-01",
+        "D-02",
+        "D-03",
+        "D-04",
+        "D-05",
+        "D-06",
+        "D-07",
+        "D-08"
+      ]
+    },
+    {
+      "id": "D-02",
+      "topic": "画布核心交互（平移/拖拽/折叠/整理）",
+      "level": "core",
+      "roundLimit": 3,
+      "roundsUsed": 1,
+      "status": "active",
+      "decisionIds": [
+        "D-09",
+        "D-10"
+      ]
+    }
+  ],
+  "frontendDecision": {
+    "recommended": "independent-ui",
+    "fit": "suitable",
+    "reason": "需要真实文件系统读写、键盘级操作与长时间稳定运行；Web 沙箱无法满足本地文件所有权",
+    "fallback": "纯本地 Web 仅作开发期预览，不承诺文件所有权",
+    "reopenWhen": "Tauri 打包或画布性能实测不达标时回退",
+    "driverOverride": false,
+    "prototypeGateRequired": false,
+    "realHostGateRequired": true
+  },
+  "acceptance": {
+    "automated": "not-run",
+    "staticPreview": "not-run",
+    "realHost": "pending",
+    "driver": {
+      "status": "pending",
+      "source": "driver"
+    }
+  }
+}

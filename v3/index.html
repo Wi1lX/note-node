@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>Node v3 · 一个文件</title>
+<style>
+  body { margin:0; font:15px/1.6 "Microsoft YaHei",sans-serif; background:#0f1117; color:#e8ecf4; }
+  #canvas { position:relative; width:4000px; height:3000px; }
+  .card {
+    position:absolute; background:#1a1f2a; border:1px solid #303949; border-radius:10px;
+    box-shadow:0 8px 20px #0006; box-sizing:border-box;
+  }
+  .card.sel { border-color:#7c9cff; box-shadow:0 0 0 2px #7c9cff55, 0 8px 20px #0006; }
+  .card textarea {
+    width:100%; background:none; border:0; outline:0; resize:none;
+    color:#e8ecf4; font:inherit; line-height:1.6; padding:12px; box-sizing:border-box;
+    white-space:pre-wrap; overflow:hidden; display:block;
+    cursor:default;              /* 非编辑态：不像输入框，像文本 */
+  }
+  .card.editing textarea { cursor:text; background:#0e131c; border-radius:8px; }
+  .card img { display:block; width:100%; height:100%; object-fit:contain; pointer-events:none; user-select:none; }
+  .grip { position:absolute; right:0; bottom:0; width:18px; height:18px; cursor:nwse-resize;
+          background:linear-gradient(135deg,transparent 50%,#7c9cff 50%); border-radius:0 0 10px 0; }
+  #bar { position:fixed; left:12px; top:12px; z-index:9; display:flex; gap:8px; align-items:center; }
+  button { background:#232a3a; color:#dfe6f5; border:1px solid #3a4560; border-radius:8px; padding:8px 14px; cursor:pointer; font:inherit; }
+  #tip { position:fixed; left:12px; bottom:12px; font-size:12px; color:#8b96b0; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <button onclick="addText()">＋ 文字</button>
+  <button onclick="pickImage()">＋ 图片</button>
+  <input id="file" type="file" accept="image/*" hidden onchange="insertImage(this)"/>
+</div>
+<div id="tip">单击选中并拖动 · 双击编辑或看大图 · 拖右下角改大小</div>
+<div id="canvas"></div>
+
+<script>
+'use strict';
+// ============================================================
+// 全部逻辑。三种状态：
+//   selectedId  当前选中的卡片
+//   editingId   正在编辑的卡片（文字）
+//   previewId   正在全屏看图的卡片
+// ============================================================
+const canvas = document.getElementById('canvas');
+const cards = [];          // { id, type, x, y, w, text, src, ratio }
+let seq = 0;
+let selectedId = null;
+let editingId = null;
+
+// ---------- 通用：选中态 ----------
+function select(id) {
+  selectedId = id;
+  for (const el of canvas.children) el.classList.toggle('sel', Number(el.dataset.id) === id);
+}
+
+// ---------- 通用：拖动 ----------
+function makeDraggable(el, card) {
+  el.addEventListener('pointerdown', (e) => {
+    if (editingId === card.id) return;           // 编辑中不拖
+    if (e.target.classList.contains('grip')) return;
+    select(card.id);
+
+    const sx = e.clientX, sy = e.clientY;
+    const ox = card.x, oy = card.y;
+    let moved = false;
+
+    const move = (ev) => {
+      if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return;
+      moved = true;
+      card.x = ox + ev.clientX - sx;
+      card.y = oy + ev.clientY - sy;
+      el.style.left = card.x + 'px';
+      el.style.top = card.y + 'px';
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+
+  // 双击：只有文字进入编辑（图片不做任何事）
+  el.addEventListener('dblclick', () => {
+    if (card.type === 'text') startEditing(card);
+  });
+}
+
+// ---------- 文字卡片 ----------
+function addText(x, y, text) {
+  const card = { id: ++seq, type: 'text', x: x ?? 80, y: y ?? 80, w: 360, text: text ?? '' };
+  cards.push(card);
+  renderText(card);
+  return card;
+}
+
+function renderText(card) {
+  const el = document.createElement('div');
+  el.className = 'card';
+  el.dataset.id = card.id;
+  el.style.left = card.x + 'px';
+  el.style.top = card.y + 'px';
+  el.style.width = card.w + 'px';
+
+  const ta = document.createElement('textarea');
+  ta.value = card.text;
+  ta.readOnly = true;                       // 非编辑态只读：能拖、不能改
+  ta.placeholder = '双击开始写…';
+  el.appendChild(ta);
+
+  const grow = () => {
+    ta.style.height = '0px';
+    ta.style.height = ta.scrollHeight + 'px';
+    el.style.height = 'auto';
+  };
+  ta.addEventListener('input', () => {
+    card.text = ta.value;
+    grow();
+  });
+  // 编辑时，点卡片别的地方不算拖动
+  makeDraggable(el, card);
+
+  // 右下角改宽度（文字重排，高度重算）
+  attachResize(el, card, {
+    min: 140,
+    apply: (w) => { el.style.width = w + 'px'; card.w = w; grow(); },
+    after: (w) => { card.w = w; }
+  });
+
+  canvas.appendChild(el);
+  requestAnimationFrame(grow);
+  card.el = el;
+  card.ta = ta;
+  card.grow = grow;
+}
+
+function startEditing(card) {
+  if (!card.ta) return;
+  editingId = card.id;
+  card.el.classList.add('editing');
+  card.ta.readOnly = false;
+  card.ta.focus();
+  // 光标放到末尾（够用，不追像素级定位）
+  card.ta.setSelectionRange(card.ta.value.length, card.ta.value.length);
+  card.grow();
+
+  const finish = () => {
+    if (editingId !== card.id) return;
+    editingId = null;
+    card.el.classList.remove('editing');
+    card.ta.readOnly = true;
+    card.text = card.ta.value;
+    card.grow();
+  };
+  card.ta.addEventListener('blur', finish, { once: true });
+  card.ta.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') card.ta.blur();
+  });
+}
+
+// ---------- 图片卡片 ----------
+function pickImage() { document.getElementById('file').click(); }
+
+function insertImage(input) {
+  const file = input.files[0];
+  if (!file) return;
+  const url = URL.createObjectURL(file);
+  const probe = new Image();
+  probe.onload = () => {
+    const card = {
+      id: ++seq, type: 'image', x: 480, y: 80, w: 380,
+      src: url,
+      ratio: probe.naturalWidth / probe.naturalHeight,   // 比例只算一次
+      naturalW: probe.naturalWidth,
+      naturalH: probe.naturalHeight
+    };
+    cards.push(card);
+    renderImage(card);
+  };
+  probe.src = url;
+  input.value = '';
+}
+
+function renderImage(card) {
+  const el = document.createElement('div');
+  el.className = 'card';
+  el.dataset.id = card.id;
+  el.style.left = card.x + 'px';
+  el.style.top = card.y + 'px';
+  el.style.width = card.w + 'px';
+  el.style.height = (card.w / card.ratio) + 'px';
+
+  const img = document.createElement('img');
+  img.src = card.src;
+  img.draggable = false;
+  el.appendChild(img);
+
+  makeDraggable(el, card);
+
+  attachResize(el, card, {
+    min: 60,
+    apply: (w) => {
+      el.style.width = w + 'px';
+      el.style.height = (w / card.ratio) + 'px';   // 比例锁定
+      card.w = w;
+    },
+    after: (w) => { card.w = w; }
+  });
+
+  canvas.appendChild(el);
+  card.el = el;
+}
+
+
+function makeGrip() {
+  const g = document.createElement('div');
+  g.className = 'grip';
+  return g;
+}
+
+// 通用缩放：抓住右下角，宽高跟着鼠标走。
+// 两个关键：setPointerCapture（拖出元素也不丢事件）、绝对位置（不做累计误差）
+function attachResize(el, card, { min = 80, apply, after } = {}) {
+  const grip = makeGrip();
+  grip.addEventListener('pointerdown', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    grip.setPointerCapture(e.pointerId);     // ★ 关键一
+
+    const startX = e.clientX;                // 记录起点
+    const startW = el.offsetWidth;
+
+    const onMove = (ev) => {
+      const w = Math.max(min, startW + (ev.clientX - startX));  // ★ 关键二：绝对差值
+      apply(w);
+    };
+    const onUp = () => {
+      grip.removeEventListener('pointermove', onMove);
+      grip.removeEventListener('pointerup', onUp);
+      grip.releasePointerCapture && grip.releasePointerCapture(e.pointerId);
+      after && after(parseFloat(el.style.width));
+    };
+    grip.addEventListener('pointermove', onMove);
+    grip.addEventListener('pointerup', onUp);
+  });
+  el.appendChild(grip);
+}
+
+// 默认示例
+addText(80, 80, '单击选中并拖动 · 双击开始写。\n\n写多少行，框就长多高——因为高度是量的，不是算的。');
+</script>
+</body>
+</html>

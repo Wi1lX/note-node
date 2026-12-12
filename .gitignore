@@ -1,0 +1,18 @@
+# 依赖
+node_modules/
+**/node_modules/
+
+# Rust 构建产物（1.2GB）
+desktop/src-tauri/target/
+
+# 打包出来的程序（可重新编译）
+App/
+
+# 备份目录
+v3.1/_backup/
+
+# 临时与日志
+*.log
+.tmp/
+.DS_Store
+Thumbs.db
