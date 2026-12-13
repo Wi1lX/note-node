@@ -49,7 +49,7 @@ export function serialize() {
     rootId: state.ROOT_ID,
     view: { x: view.x, y: view.y, k: view.k },
     cards: cards.map(function (c) {
-      return { id: c.id, type: c.type, x: c.x, y: c.y, w: c.w,
+      return { id: c.id, type: c.type, x: c.x, y: c.y, w: (c.w > 4 ? Math.round(c.w) : 220),
         text: c.text || '', src: c.src || null, ratio: c.ratio || 1, collapsed: !!c.collapsed };
     }),
     links: links.map(function (l) { return { parent: l.parent, child: l.child }; }),
@@ -84,18 +84,24 @@ export function scheduleSave() {
   saveTimer = setTimeout(doSave, 600);
 }
 
+/** 取消待执行的自动保存（改名换目录前必须先取消，否则会往旧目录写出一份副本）。 */
+export function cancelScheduledSave() {
+  clearTimeout(saveTimer);
+}
+
 export function doSave() {
-  if (!state.currentCanvas) return;
+  if (!state.currentCanvas) return Promise.resolve();
   const payload = serialize();
   const id = state.currentCanvas;
   if (IS_TAURI) {
-    tauriCmd('save_canvas', { id: id, json: payload }).catch(function (e) { toast('保存失败: ' + e); });
+    return tauriCmd('save_canvas', { id: id, json: payload }).catch(function (e) { toast('保存失败: ' + e); });
   } else {
     try {
       localStorage.setItem(CANVAS_PREFIX + id, payload);
       const ids = readIndex();
       if (ids.indexOf(id) < 0) { ids.push(id); writeIndex(ids); }
     } catch (e) { toast('浏览器存储已满'); }
+    return Promise.resolve();
   }
 }
 
@@ -126,6 +132,43 @@ export async function deleteCanvas(id) {
   }
   localStorage.removeItem(CANVAS_PREFIX + id);
   writeIndex(readIndex().filter(x => x !== id));
+}
+
+/**
+ * 改名：JSON 里的 name/id 和画布目录一起改，让「根节点 / 侧边栏 / 文件夹名」保持一致。
+ * 返回最终的 { id, name }（目标目录重名时 id 会带序号）。
+ */
+export async function renameCanvasFile(id, name) {
+  if (!id) return { id: id, name: name };
+  if (IS_TAURI) {
+    try {
+      const r = await tauriCmd('rename_canvas', { id: id, name: name });
+      return { id: (r && r.id) || id, name: (r && r.name) || name };
+    } catch (e) {
+      toast('改名失败: ' + e);
+      return { id: id, name: name };
+    }
+  }
+  // 浏览器模式：id 不变，只改 localStorage 里的 name
+  const raw = localStorage.getItem(CANVAS_PREFIX + id);
+  if (raw) {
+    try {
+      const d = JSON.parse(raw);
+      d.name = name;
+      localStorage.setItem(CANVAS_PREFIX + id, JSON.stringify(d));
+    } catch (e) {}
+  }
+  return { id: id, name: name };
+}
+
+/** 启动时把「id 命名的目录」统一改成「画布名命名的目录」，返回改名记录。 */
+export async function syncCanvasNames() {
+  if (!IS_TAURI) return [];
+  try {
+    return (await tauriCmd('sync_canvas_names')) || [];
+  } catch (e) {
+    return [];
+  }
 }
 
 // ================= 图片资源 =================

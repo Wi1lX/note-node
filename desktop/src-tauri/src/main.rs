@@ -40,6 +40,51 @@ fn sanitize(name: &str) -> String {
     name.chars().map(|c| if BAD.contains(&c) { '_' } else { c }).collect()
 }
 
+/// 把画布名变成合法的目录名：
+/// 替换非法字符、去掉控制字符和首尾空格/点、避开 Windows 保留名、限长。
+fn safe_dir_name(name: &str) -> String {
+    let mut s: String = sanitize(name.trim())
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    while s.ends_with(' ') || s.ends_with('.') {
+        s.pop();
+    }
+    if s.is_empty() {
+        return "未命名".to_string();
+    }
+    const RESERVED: [&str; 22] = [
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&s.to_uppercase().as_str()) {
+        s = format!("_{}", s);
+    }
+    if s.chars().count() > 60 {
+        s = s.chars().take(60).collect();
+    }
+    s
+}
+
+/// 在 canvases/ 下找一个没被占用的目录名：重名时加 " 2"、" 3"。
+fn unique_dir_name(canvases: &Path, base: &str, exclude: Option<&str>) -> String {
+    let mut cand = base.to_string();
+    let mut i = 2;
+    loop {
+        let occupied = canvases.join(&cand).exists()
+            && match exclude {
+                Some(ex) => ex != cand,
+                None => true,
+            };
+        if !occupied {
+            return cand;
+        }
+        cand = format!("{} {}", base, i);
+        i += 1;
+    }
+}
+
 fn canvas_dir(id: &str) -> Result<PathBuf, String> {
     Ok(vault_dir()?.join("canvases").join(sanitize(id)))
 }
@@ -268,6 +313,108 @@ fn delete_canvas(id: String) -> Result<(), String> {
     Ok(())
 }
 
+/// 改名：更新 JSON 里的 name/id，并把画布目录改成同名目录。
+/// 目标目录被占用时自动加序号（"名字 2"）。返回最终 id 和显示名。
+fn rename_inner(id: &str, name: &str) -> Result<serde_json::Value, String> {
+    let canvases = vault_dir()?.join("canvases");
+    let old_id = sanitize(id);
+    let old_dir = canvases.join(&old_id);
+    if !old_dir.exists() {
+        return Err("画布不存在".to_string());
+    }
+
+    let cj = old_dir.join("canvas.json");
+    let raw = fs::read_to_string(&cj).unwrap_or_default();
+    let raw = raw.trim_start_matches('\u{feff}');
+    let mut v: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+
+    let base = safe_dir_name(name);
+    let new_id = if base == old_id {
+        base
+    } else {
+        unique_dir_name(&canvases, &base, Some(&old_id))
+    };
+
+    v["name"] = serde_json::Value::String(name.to_string());
+    v["id"] = serde_json::Value::String(new_id.clone());
+    fs::write(&cj, serde_json::to_string(&v).map_err(|e| e.to_string())?)
+        .map_err(|e| e.to_string())?;
+
+    if new_id != old_id {
+        fs::rename(&old_dir, canvases.join(&new_id)).map_err(|e| e.to_string())?;
+    }
+
+    Ok(serde_json::json!({ "id": new_id, "name": name }))
+}
+
+#[tauri::command]
+fn rename_canvas(id: String, name: String) -> Result<serde_json::Value, String> {
+    rename_inner(&id, &name)
+}
+
+/// 启动时把「id 命名的目录」统一改成「画布名命名的目录」。
+/// 返回改名记录（from → to），前端用来修正"上次打开的画布"。
+fn sync_names_inner() -> Result<Vec<serde_json::Value>, String> {
+    let canvases = vault_dir()?.join("canvases");
+    let mut renames: Vec<serde_json::Value> = Vec::new();
+
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    for entry in fs::read_dir(&canvases).map_err(|e| e.to_string())? {
+        let p = entry.map_err(|e| e.to_string())?.path();
+        if p.is_dir() && p.join("canvas.json").exists() {
+            dirs.push(p);
+        }
+    }
+
+    for d in dirs {
+        let dirname = match d.file_name() {
+            Some(n) => n.to_string_lossy().to_string(),
+            None => continue,
+        };
+        let cj = d.join("canvas.json");
+        let raw = fs::read_to_string(&cj).unwrap_or_default();
+        let raw = raw.trim_start_matches('\u{feff}');
+        let mut v: serde_json::Value = match serde_json::from_str(raw) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let name = v
+            .get("name")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let base = safe_dir_name(&name);
+        if base == dirname {
+            continue;
+        }
+        let cand = unique_dir_name(&canvases, &base, Some(&dirname));
+        if cand == dirname {
+            continue;
+        }
+        if fs::rename(&d, canvases.join(&cand)).is_err() {
+            continue;
+        }
+        v["id"] = serde_json::Value::String(cand.clone());
+        let cj2 = canvases.join(&cand).join("canvas.json");
+        let _ = fs::write(
+            &cj2,
+            serde_json::to_string(&v).unwrap_or_else(|_| "{}".to_string()),
+        );
+        renames.push(serde_json::json!({ "from": dirname, "to": cand }));
+    }
+
+    Ok(renames)
+}
+
+#[tauri::command]
+fn sync_canvas_names() -> Result<Vec<serde_json::Value>, String> {
+    sync_names_inner()
+}
+
 #[tauri::command]
 fn save_asset(id: String, name: String, data: String) -> Result<String, String> {
     use base64::Engine as _;
@@ -327,33 +474,166 @@ fn open_vault() -> Result<(), String> {
     Ok(())
 }
 
+/// 启动日志：优先写到 exe 旁边（便携目录一定可写），退而求其次写 %TEMP%。
+/// 用户那边“窗口一闪就退”时，靠它定位是启动阶段哪一步崩的。
+fn boot_log(msg: &str) {
+    use std::io::Write;
+    let stamp = format!("[{}] {}", now_secs(), msg);
+    let mut targets: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            targets.push(dir.join("node-note-boot.log"));
+        }
+    }
+    targets.push(std::env::temp_dir().join("node-note-boot.log"));
+
+    for p in targets {
+        if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&p) {
+            let _ = writeln!(f, "{}", stamp);
+            // 写到第一个能写的地方就够了
+            break;
+        }
+    }
+}
+
+/// WebView2 用户数据目录。
+/// 优先放在 exe 旁边的 `.webview`（便携目录，和笔记数据同一层，确定可写），
+/// 写不进去再退到 %TEMP%。
+/// 之所以不用默认的 %LOCALAPPDATA%\<identifier>：那个目录一旦被管理员运行创建过，
+/// 就会变成高完整性级别，普通权限写不进去，表现为窗口一闪就退。
+fn webview_data_dir() -> PathBuf {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join(".webview"));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("node-note-webview"));
+
+    for c in &candidates {
+        if fs::create_dir_all(c).is_ok() {
+            return c.clone();
+        }
+    }
+    std::env::temp_dir().join("node-note-webview")
+}
+
 fn main() {
+    boot_log("start");
+    boot_log(&format!(
+        "cwd={:?} exe={:?} TMP={:?} TEMP={:?}",
+        std::env::current_dir().ok(),
+        std::env::current_exe().ok(),
+        std::env::var("TMP").ok(),
+        std::env::var("TEMP").ok()
+    ));
+
+    let udf = webview_data_dir();
+    boot_log(&format!("webview data dir: {:?}", udf));
+
     // 给自动迁移留一个无界面入口：node-note.exe --migrate-only
     if std::env::args().any(|a| a == "--migrate-only") {
         match migrate_inner() {
             Ok((moved, copied, missing)) => {
+                boot_log(&format!(
+                    "migrate-only: {} canvases, {} assets, {} missing",
+                    moved, copied, missing
+                ));
                 println!("migrated {} canvases, {} assets, {} missing", moved, copied, missing);
                 std::process::exit(0);
             }
             Err(e) => {
+                boot_log(&format!("migrate-only failed: {}", e));
                 eprintln!("migration failed: {}", e);
                 std::process::exit(1);
             }
         }
     }
 
-    tauri::Builder::default()
+    // 无界面：把 id 命名的目录同步成画布名（测试用）
+    if std::env::args().any(|a| a == "--sync-names-only") {
+        match sync_names_inner() {
+            Ok(list) => {
+                boot_log(&format!("sync-names-only: {} renamed", list.len()));
+                println!("{}", serde_json::to_string(&list).unwrap_or_default());
+                std::process::exit(0);
+            }
+            Err(e) => {
+                boot_log(&format!("sync-names-only failed: {}", e));
+                eprintln!("sync failed: {}", e);
+                std::process::exit(1);
+            }
+        }
+    }
+
+    // 无界面：改一个画布的名字（测试用）：--rename-only <id> <新名字>
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--rename-only") {
+        match (args.get(pos + 1), args.get(pos + 2)) {
+            (Some(id), Some(name)) => match rename_inner(id, name) {
+                Ok(v) => {
+                    println!("{}", serde_json::to_string(&v).unwrap_or_default());
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("rename failed: {}", e);
+                    std::process::exit(1);
+                }
+            },
+            _ => {
+                eprintln!("usage: --rename-only <id> <name>");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    // panic 也要落日志，否则发行版（windows_subsystem）什么都不显示
+    std::panic::set_hook(Box::new(|info| {
+        boot_log(&format!("panic: {}", info));
+    }));
+
+    boot_log("building tauri app");
+    let app = tauri::Builder::default()
+        .setup(move |app| {
+            let builder = tauri::WebviewWindowBuilder::new(
+                app,
+                "node-note",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("Node 笔记")
+            .inner_size(1440.0, 900.0)
+            .resizable(true)
+            .data_directory(udf.clone());
+
+            match builder.build() {
+                Ok(_) => boot_log("window created"),
+                Err(e) => {
+                    boot_log(&format!("window build failed: {}", e));
+                    return Err(Box::new(e) as Box<dyn std::error::Error>);
+                }
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             vault_path,
             migrate_storage,
+            sync_canvas_names,
             list_canvases,
             load_canvas,
             save_canvas,
             delete_canvas,
+            rename_canvas,
             save_asset,
             load_asset,
             open_vault
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(tauri::generate_context!());
+
+    match app {
+        Ok(()) => boot_log("exit: ok"),
+        Err(e) => {
+            boot_log(&format!("run failed: {}", e));
+            panic!("error while running tauri application: {}", e);
+        }
+    }
 }

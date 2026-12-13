@@ -38,13 +38,13 @@
   <input id="importFile" type="file" accept=".opml,.xml" hidden onchange="importFile(this)"/>
 </div>
 
-<div id="hint">Esc 取消选中 · hjkl/方向键 导航 · Shift+方向 加选 · Enter/i 编辑 · Tab 建子 · o 建同级 · x 删 · u 撤销 · = - 缩放图片 · za 一层 ↔ 全部展开 · 右键双击节点 = 折叠 · G 最新节点 · Ctrl+V 粘贴 · R / Ctrl+R 整理 · gb 绑定/解绑 · c 连子 / d 断子 · gg 回根 · 模式与排版在「设置」里</div>
 <div id="zoom">100%</div>
 
 <div id="stage">
   <div id="world">
     <svg id="edges" width="1" height="1"></svg>
   </div>
+  <div id="crumb" hidden></div>
 </div>
 
 <script type="module" src="./main.js"></script>

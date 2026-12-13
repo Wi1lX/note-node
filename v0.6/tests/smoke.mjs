@@ -87,7 +87,7 @@ function matchClass(el, sel) {
   return sel.split('.').filter(Boolean).every(c => el._cls.has(c));
 }
 
-const ids = ['stage', 'world', 'edges', 'zoom', 'status', 'btnParent', 'canvasList', 'vaultPath', 'file', 'hint', 'bar', 'side'];
+const ids = ['stage', 'world', 'edges', 'zoom', 'status', 'btnParent', 'canvasList', 'vaultPath', 'file', 'crumb', 'bar', 'side'];
 const map = {};
 for (const id of ids) map[id] = makeEl('div');
 
@@ -324,29 +324,39 @@ actions.nudge(5, 0);
 win.dispatch('keydown', { key: 'u' });
 ok(cardById(uCard.id).x === ux, '按 u 撤销一次移动', cardById(uCard.id).x - ux);
 
-console.log('\n[16] za = 一层 ↔ 全部展开');
+console.log('\n[16] za = 整棵子树展开/收起');
 const rootCard = cardById(state.ROOT_ID);
 const lvl1 = actions.addTextNode(300, 2100, 'L1', rootCard);
 const lvl2 = actions.addTextNode(500, 2100, 'L2', lvl1);
 const otherRoot = actions.addTextNode(200, 2300, 'other', null);
 actions.addTextNode(400, 2300, 'other-kid', otherRoot);
 
-selected.clear();
+selected.clear(); selected.add(rootCard.id);
 win.dispatch('keydown', { key: 'z' });
 win.dispatch('keydown', { key: 'a' });
-ok(rootCard.collapsed === false, '第一次 za：根节点展开');
-ok(lvl1.el.style.display !== 'none' && lvl1.collapsed === true, '直接子节点可见但自身收起');
-ok(lvl2.el.style.display === 'none', '孙节点不可见');
-ok(otherRoot.collapsed === true, '根以外的节点不展开');
+ok(rootCard.collapsed === true && lvl1.el.style.display === 'none', '全部展开时 za：收起整棵');
 
 win.dispatch('keydown', { key: 'z' });
 win.dispatch('keydown', { key: 'a' });
-ok(lvl1.collapsed === false && lvl2.el.style.display !== 'none', '第二次 za：全部展开');
-ok(otherRoot.collapsed === false, '其它根也展开');
+ok(rootCard.collapsed === false && lvl1.el.style.display !== 'none', '再按 za：整棵展开');
+ok(lvl1.collapsed === false && lvl2.el.style.display !== 'none', '孙节点也一起展开');
+ok(otherRoot.collapsed === false, '不影响其它节点');
 
+// 里层有收起的分支时，za 先把整棵展开
+actions.setCollapsedOf(lvl1, true);
+selected.clear(); selected.add(rootCard.id);
 win.dispatch('keydown', { key: 'z' });
 win.dispatch('keydown', { key: 'a' });
-ok(lvl1.collapsed === true && lvl2.el.style.display === 'none', '第三次 za：回到一层');
+ok(lvl1.collapsed === false && lvl2.el.style.display !== 'none', '有收起的后代时，za 展开整棵');
+
+// 对中间节点同样生效
+selected.clear(); selected.add(lvl1.id);
+win.dispatch('keydown', { key: 'z' });
+win.dispatch('keydown', { key: 'a' });
+ok(lvl1.collapsed === true && lvl2.el.style.display === 'none', '对中间节点：收起它的整棵');
+win.dispatch('keydown', { key: 'z' });
+win.dispatch('keydown', { key: 'a' });
+ok(lvl1.collapsed === false && lvl2.el.style.display !== 'none', '再按一次：展开它的整棵');
 
 console.log('\n[17] gb / gB 绑定与解绑');
 const b1 = actions.addTextNode(200, 2000, 'b1', null);
@@ -593,6 +603,79 @@ ok(cards.length === 3 && links.length === 2, '根 + 两个节点、两条线', {
 ok(cards[1].text === '根\n\n备注', '顶层 outline 挂在根下，备注并进正文');
 ok(links[0].parent === builtRoot && links[0].child === cards[1].id, '第一条线：根 → 顶层节点');
 ok(links[1].parent === cards[1].id && links[1].child === cards[2].id, '第二条线：顶层 → 子节点');
+state.suppressHistory = false;
+
+console.log('\n[31] 改名同步：根节点 ↔ 画布名（浏览器路径）');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const renameRoot = actions.addTextNode(0, 0, '旧名字', null);
+state.ROOT_ID = renameRoot.id;
+state.suppressHistory = false;
+state.currentCanvas = 'test-rename-canvas';
+state.currentName = '旧名字';
+localStorage.setItem('node:canvas:test-rename-canvas', JSON.stringify({ id: 'test-rename-canvas', name: '旧名字' }));
+await actions.renameCurrentCanvas('新名字');
+ok(renameRoot.text === '新名字', '根节点文字跟着改', renameRoot.text);
+ok(state.currentName === '新名字', '画布名跟着改', state.currentName);
+let storedName = null;
+try { storedName = JSON.parse(localStorage.getItem('node:canvas:test-rename-canvas')).name; } catch (e) {}
+ok(storedName === '新名字', '存储里的 name 跟着改', storedName);
+
+console.log('\n[32] 滚轮：普通=上下移动，Ctrl+滚轮=缩放');
+view.x = 0; view.y = 0; view.k = 1;
+const wheelStage = document.getElementById('stage');
+wheelStage.dispatch('wheel', { deltaY: 120, deltaMode: 0, ctrlKey: false, clientX: 300, clientY: 200 });
+ok(view.y === -120 && view.k === 1 && view.x === 0, '普通滚轮只上下移动画布', { x: view.x, y: view.y, k: view.k });
+const kBefore = view.k;
+wheelStage.dispatch('wheel', { deltaY: -100, deltaMode: 0, ctrlKey: true, clientX: 300, clientY: 200 });
+ok(view.k > kBefore, 'Ctrl+滚轮放大', { before: kBefore, after: view.k });
+ok(view.y !== -120, '缩放会调整视口偏移（锚定光标）', view.y);
+
+console.log('\n[33] zv/zb 进入节点与退出');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const fRoot = actions.addTextNode(0, 0, '根', null);
+state.ROOT_ID = fRoot.id;
+const fA = actions.addTextNode(200, 0, 'A', fRoot);
+const fA1 = actions.addTextNode(400, 0, 'A1', fA);
+const fB = actions.addTextNode(200, 300, 'B', fRoot);
+state.suppressHistory = false;
+
+selected.clear(); selected.add(fA.id);
+win.dispatch('keydown', { key: 'z' });
+win.dispatch('keydown', { key: 'v' });
+ok(state.focusId === fA.id, 'zv 进入选中节点');
+ok(fRoot.el.style.display === 'none' && fB.el.style.display === 'none', '聚焦后只显示该节点子树');
+ok(fA.el.style.display !== 'none' && fA1.el.style.display !== 'none', '子树可见');
+const crumbEl = document.getElementById('crumb');
+ok(crumbEl && crumbEl.hidden === false, '聚焦时路径条出现');
+
+win.dispatch('keydown', { key: 'z' });
+win.dispatch('keydown', { key: 'b' });
+ok(state.focusId === null, 'zb 退出聚焦');
+ok(fRoot.el.style.display !== 'none', '退出后其它节点重新可见');
+ok(crumbEl.hidden === true, '退出后路径条隐藏');
+
+// Esc 也能退
+actions.enterFocus(fA.id);
+win.dispatch('keydown', { key: 'Escape' });
+ok(state.focusId === null, 'Esc 退出聚焦');
+
+console.log('\n[34] 宽度为 0 的历史卡片会被修复');
+state.suppressHistory = true;
+actions.restoreFrom(JSON.stringify({
+  rootId: 1,
+  cards: [
+    { id: 1, type: 'text', x: 0, y: 0, w: 0, text: '根节点', collapsed: false, ratio: 1 },
+    { id: 2, type: 'text', x: 0, y: 0, w: 0, text: '子节点', collapsed: false, ratio: 1 },
+  ],
+  links: [{ parent: 1, child: 2 }],
+  groups: [],
+}));
+ok(cards.every(c => c.w > 4), '加载后宽度不再是 0', cards.map(c => c.w));
+const L = await import('../layout.js');
+L.tidyLayout(cards, links, [], () => 44, null);
+ok(cards[1].x > cards[0].x + 60, '整理后子节点在父节点右侧，不再挤成竖线', { p: cards[0].x, c: cards[1].x });
 state.suppressHistory = false;
 
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');

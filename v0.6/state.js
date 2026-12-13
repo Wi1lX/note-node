@@ -22,6 +22,8 @@ export const state = {
   relMode: 'idle',         // idle | parent
   parentPick: null,
   suppressHistory: false,
+  focusId: null,           // 聚焦/进入节点：这个节点的子树成为"当前视角"
+  focusView: null,         // 进入聚焦前的视图，退出时恢复
 };
 
 export const cardById = (id) => cards.find(c => c.id === id) || null;

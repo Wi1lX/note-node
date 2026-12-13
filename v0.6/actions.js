@@ -13,9 +13,9 @@ import {
   renderText, renderImage, renderGroupsLayer, positionGroup, applyPositions,
   redrawEdges, refreshVisibility, refreshSelection, updateStatus, selectOnly, selectedCard, startEditing,
   cardAtPoint, nearestCard, setAfterEditHook, centerOnCard, ensureVisible,
-  screenRectOf, applyView,
+  screenRectOf, applyView, renderCrumbs, estimateTextWidth,
 } from './render.js';
-import { scheduleSave, toast } from './io.js';
+import { scheduleSave, toast, renameCanvasFile, cancelScheduledSave } from './io.js';
 import { tidyLayout } from './layout.js';
 import { settings } from './settings.js';
 import {
@@ -133,7 +133,9 @@ export function createSibling() {
 
 export function defaultParent() {
   const cur = selectedCard();
-  return cur || cardById(state.ROOT_ID);
+  if (cur) return cur;
+  if (state.focusId != null) return cardById(state.focusId);
+  return cardById(state.ROOT_ID);
 }
 
 // ================= 删除 / 关系 =================
@@ -156,6 +158,10 @@ export function deleteSelected() {
       if (groups[i].members.length < 2) { if (groups[i].el) groups[i].el.remove(); groups.splice(i, 1); }
     }
     selected.clear(); refreshSelection(); updateStatus(); refreshVisibility(); redrawEdges(); scheduleSave();
+    // 聚焦的节点被删了 → 退回全局视角
+    if (state.focusId != null && !cardById(state.focusId)) {
+      state.focusId = null; state.focusView = null; renderCrumbs();
+    }
   });
 }
 
@@ -379,32 +385,100 @@ export function toggleCollapseOf(card) {
 }
 
 /**
- * za：在「只展开一层」和「全部展开」之间来回切。
- *   一层：根节点展开，其它父节点全收起（看得见根和它的直接子节点）
- *   全展：所有父节点都展开
- * 当前不是"一层"就先去一层（从全收、全展、部分展开都落回一层）；
- * 已经是一层就全部展开。收起某一棵子树用右键双击那个节点。
+ * za：折叠开关，只作用在选中的节点上。
+ *   收起状态 → 展开一层：直接子节点出现，子节点自己仍保持收起
+ *   展开状态 → 收起这个节点（整棵子树藏起来）
+ * 没有选中时作用在根节点上。
  */
-export function toggleAllCollapsed() {
-  const parents = cards.filter(c => descendantsOf(c.id).size > 0);
-  if (!parents.length) return;
+export function toggleOneLevel() {
+  const cur = selectedCard() || cardById(state.ROOT_ID);
+  if (!cur) return;
 
-  const root = cardById(state.ROOT_ID);
-  const rootHasKids = !!(root && descendantsOf(root.id).size > 0);
-  const atOneLevel = rootHasKids && !root.collapsed &&
-    parents.every(c => c.id === state.ROOT_ID || c.collapsed);
+  const kids = cards.filter(function (c) {
+    const l = childLinkOf(c.id);
+    return l && l.parent === cur.id;
+  });
+  if (!kids.length) { toast('这个节点没有子节点'); return; }
 
-  if (atOneLevel) {
-    withHistory('全部展开', function () {
-      for (const c of parents) c.collapsed = false;
+  if (cur.collapsed) {
+    withHistory('展开一层', function () {
+      cur.collapsed = false;
+      // 只露出下一层：有子节点的孩子先收起来
+      for (const k of kids) if (descendantsOf(k.id).size) k.collapsed = true;
       refreshVisibility(); scheduleSave();
     });
   } else {
-    withHistory('展开一层', function () {
-      for (const c of parents) c.collapsed = (c.id !== state.ROOT_ID);
+    withHistory('收起', function () {
+      cur.collapsed = true;
       refreshVisibility(); scheduleSave();
     });
   }
+}
+
+/**
+ * za：整棵子树的展开/收起切换（z 只切一层，za 递归整棵）。
+ *   已经全部展开（自己和所有后代都没收起）→ 收起整棵
+ *   否则（自己收起，或后代里有收起的）→ 全部展开
+ */
+export function toggleSubtree() {
+  const cur = selectedCard() || cardById(state.ROOT_ID);
+  if (!cur) return;
+  const desc = descendantsOf(cur.id);
+  if (!desc.size) { toast('这个节点没有子节点'); return; }
+
+  const allExpanded = !cur.collapsed &&
+    [...desc].every(function (id) { const c = cardById(id); return c && !c.collapsed; });
+
+  withHistory(allExpanded ? '收起整棵' : '展开整棵', function () {
+    cur.collapsed = allExpanded;
+    if (!allExpanded) {
+      for (const id of desc) {
+        const c = cardById(id);
+        if (c) c.collapsed = false;
+      }
+    }
+    refreshVisibility(); scheduleSave();
+  });
+}
+
+// ================= 聚焦 / 进入节点 =================
+/**
+ * 进入节点：把它当成临时根，只显示它的子树，顶部给一条路径。
+ * 不重排布局、不改数据，只是换一个"看的范围"。
+ */
+export function enterFocus(id) {
+  const target = id == null ? selectedCard() : cardById(id);
+  if (!target) { toast('先选中节点'); return; }
+  if (state.focusId === target.id) return;
+
+  if (state.focusId == null) {
+    state.focusView = { x: view.x, y: view.y, k: view.k };
+  }
+  state.focusId = target.id;
+  refreshVisibility();
+  centerOnCard(target);
+  renderCrumbs();
+  updateStatus();
+}
+
+/** 退出聚焦：恢复进入前的视图。 */
+export function exitFocus() {
+  if (state.focusId == null) return;
+  state.focusId = null;
+  const v = state.focusView;
+  state.focusView = null;
+  refreshVisibility();
+  renderCrumbs();
+  if (v) { view.x = v.x; view.y = v.y; view.k = v.k; applyView(); }
+  else locateRoot();
+  updateStatus();
+}
+
+/** 切画布时清掉聚焦状态（不恢复视图，交给新画布自己的 view）。 */
+export function resetFocus() {
+  state.focusId = null;
+  state.focusView = null;
+  renderCrumbs();
 }
 
 // ================= 一键整理 =================
@@ -431,11 +505,79 @@ export function runTidySmart() {
 
 // ================= 撤销 / 重做 =================
 export function undo() {
-  if (histUndo()) scheduleSave();
+  if (histUndo()) { scheduleSave(); scheduleRootRename(0); }
 }
 
 export function redo() {
-  if (histRedo()) scheduleSave();
+  if (histRedo()) { scheduleSave(); scheduleRootRename(0); }
+}
+
+// ================= 改名同步 =================
+// 根节点文字 ↔ 侧边栏名字 ↔ 数据目录里的文件夹名，三者保持一致。
+// 只在「根节点编辑结束 / 撤销重做 / 手动改名」时触发，不会每敲一个字就改目录。
+let nameSyncTimer = null;
+let nameSyncing = false;
+let refreshListHook = null;
+
+export function setRefreshListHook(fn) { refreshListHook = fn; }
+
+export function scheduleRootRename(delay) {
+  if (nameSyncTimer) clearTimeout(nameSyncTimer);
+  nameSyncTimer = setTimeout(function () {
+    nameSyncTimer = null;
+    syncRootNameNow();
+  }, delay == null ? 400 : delay);
+}
+
+async function syncRootNameNow() {
+  if (nameSyncing || !state.currentCanvas) return;
+  const root = cardById(state.ROOT_ID);
+  if (!root) return;
+  const name = String(root.text || '').split('\n')[0].trim();
+  if (!name || name === state.currentName) return;
+
+  nameSyncing = true;
+  try {
+    cancelScheduledSave();           // 别让待执行的保存往旧目录写一份副本
+    const r = await renameCanvasFile(state.currentCanvas, name);
+    if (r.id && r.id !== state.currentCanvas) {
+      state.currentCanvas = r.id;
+      localStorage.setItem('node:last', r.id);
+    }
+    state.currentName = r.name || name;
+    if (refreshListHook) refreshListHook();
+  } catch (e) {
+    /* 改名失败不影响正在编辑的内容 */
+  } finally {
+    nameSyncing = false;
+    scheduleSave();
+  }
+}
+
+/** 侧边栏「重命名当前」：根节点文字和目录名一起改。 */
+export async function renameCurrentCanvas(next) {
+  const name = String(next || '').trim();
+  if (!name || !state.currentCanvas || name === state.currentName) return;
+
+  const root = cardById(state.ROOT_ID);
+  if (root && root.text !== name) {
+    withHistory('改名', function () {
+      root.text = name;
+      if (root.body) root.body.textContent = name;
+      if (root.el) root.w = root.el.offsetWidth || root.w;   // 文字变了，宽度一起更新
+      refreshVisibility(); redrawEdges(); scheduleSave();
+    });
+  }
+  state.currentName = name;
+  cancelScheduledSave();
+  const r = await renameCanvasFile(state.currentCanvas, name);
+  if (r.id) {
+    state.currentCanvas = r.id;
+    localStorage.setItem('node:last', r.id);
+  }
+  state.currentName = r.name || name;
+  if (refreshListHook) refreshListHook();
+  scheduleSave();
 }
 
 // ================= 加载（不记历史） =================
@@ -457,8 +599,16 @@ export function restoreFrom(json) {
     else renderText(c);
     attachDrag(c.el, c);
   }
+  // 修复历史数据里宽度为 0 的文字卡片：宽度 0 会让整理把整棵树压成一条竖线
+  for (const c of cards) {
+    if (c.type !== 'text' || (c.w > 4)) continue;
+    const w = c.el && c.el.offsetWidth;
+    c.w = w > 4 ? w : estimateTextWidth(c.text);
+  }
   renderGroupsLayer(); refreshVisibility(); redrawEdges(); updateStatus();
   state.suppressHistory = false;
+  scheduleSave();   // 修复过的宽度尽快落盘
+
 }
 
 export function clearAll() {
@@ -648,4 +798,8 @@ configureHistory({
 });
 
 // 文字编辑提交后自动整理父级子树（render 通过这个钩子回调，避免循环依赖）
-setAfterEditHook(function (card) { autoTidy(); });
+setAfterEditHook(function (card) {
+  autoTidy();
+  // 改的是根节点 → 画布改名（侧边栏和文件夹一起跟着走）
+  if (card && card.id === state.ROOT_ID) scheduleRootRename();
+});

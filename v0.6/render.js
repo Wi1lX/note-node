@@ -6,7 +6,7 @@
 
 import { cards, links, groups, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
-import { descendantsOf, hiddenSet } from './graph.js';
+import { descendantsOf, hiddenSet, childLinkOf } from './graph.js';
 import { scheduleSave, loadAsset } from './io.js';
 import { withHistory } from './history.js';
 
@@ -91,9 +91,17 @@ export function renderText(card) {
   world.appendChild(el);
   card.el = el; card.body = body;
   requestAnimationFrame(function () {
-    card.w = el.offsetWidth;
+    const w = el.offsetWidth;
+    // 量不到（隐藏/未排版）时用文字长度估算，绝不留 0：宽度为 0 会把整棵树压成一条竖线
+    card.w = w > 4 ? w : estimateTextWidth(card.text);
     redrawEdges();
   });
+}
+
+/** 文字宽度兜底估算（中文按 13px/字，最长 520）。 */
+export function estimateTextWidth(text) {
+  const n = String(text == null ? '' : text).length;
+  return Math.max(60, Math.min(520, 24 + n * 13));
 }
 
 export function renderImage(card) {
@@ -160,10 +168,11 @@ export function positionGroup(g) {
 // ---------- 连线 ----------
 function anchorPoint(card, side) {
   const h = cardHeight(card);
-  if (side === 'top') return { x: card.x + card.w / 2, y: card.y };
-  if (side === 'bottom') return { x: card.x + card.w / 2, y: card.y + h };
+  const w = card.w > 0 ? card.w : 220;
+  if (side === 'top') return { x: card.x + w / 2, y: card.y };
+  if (side === 'bottom') return { x: card.x + w / 2, y: card.y + h };
   if (side === 'left') return { x: card.x, y: card.y + h / 2 };
-  return { x: card.x + card.w, y: card.y + h / 2 };
+  return { x: card.x + w, y: card.y + h / 2 };
 }
 
 // 连线：一帧最多画一次（拖动时 pointermove 很密），path 元素按 key 复用，
@@ -228,9 +237,20 @@ function drawEdges() {
 // ---------- 折叠后的可见性 ----------
 export function refreshVisibility() {
   const hidden = hiddenSet();
+  // 聚焦模式：只显示聚焦节点和它的后代
+  if (state.focusId != null && !cardById(state.focusId)) {
+    state.focusId = null;
+    state.focusView = null;
+  }
+  let inFocus = null;
+  if (state.focusId != null) {
+    inFocus = descendantsOf(state.focusId);
+    inFocus.add(state.focusId);
+  }
   for (const c of cards) {
     if (!c.el) continue;
-    c.el.style.display = hidden.has(c.id) ? 'none' : '';
+    const hide = hidden.has(c.id) || (inFocus != null && !inFocus.has(c.id));
+    c.el.style.display = hide ? 'none' : '';
     const n = c.collapsed ? descendantsOf(c.id).size : 0;
     let badge = c.el.querySelector('.fold-badge');
     if (n > 0) {
@@ -246,6 +266,39 @@ export function refreshSelection() {
   for (const c of cards) if (c.el) c.el.classList.toggle('sel', selected.has(c.id));
 }
 
+/** 聚焦路径条：全部 / 根 … / 当前节点，点哪一级就跳到哪一级。 */
+export function renderCrumbs() {
+  const bar = document.getElementById('crumb');
+  if (!bar) return;
+  if (state.focusId == null) {
+    bar.hidden = true;
+    bar.innerHTML = '';
+    return;
+  }
+  const chain = [];
+  let cur = cardById(state.focusId);
+  let guard = 0;
+  while (cur && guard++ < 500) {
+    chain.unshift(cur);
+    const l = childLinkOf(cur.id);
+    cur = l ? cardById(l.parent) : null;
+  }
+  const esc = function (s) {
+    return String(s || '').replace(/[&<>"]/g, function (c) {
+      return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+    });
+  };
+  const label = function (c) {
+    const t = String(c.text || '').split('\n')[0].trim();
+    return esc(t.length > 14 ? t.slice(0, 14) + '…' : (t || '未命名'));
+  };
+  bar.innerHTML = '<button data-focus="none">全部</button>' +
+    chain.map(function (c) {
+      return '<span class="crumb-sep">/</span><button data-focus="' + c.id + '">' + label(c) + '</button>';
+    }).join('');
+  bar.hidden = false;
+}
+
 export function updateStatus() {
   const el = document.getElementById('status');
   if (!el) return;
@@ -253,6 +306,11 @@ export function updateStatus() {
     el.textContent = state.parentPick ? '连父子：再点一个当「子」' : '连父子：先点一个当「父」';
   } else {
     el.textContent = selected.size ? ('已选中 ' + selected.size + ' 个') : '未选中';
+  }
+  if (state.focusId != null) {
+    const f = cardById(state.focusId);
+    const t = f ? String(f.text || '').split('\n')[0].trim().slice(0, 12) : '';
+    el.textContent += ' · 聚焦：' + (t || '节点') + '（zb 退出）';
   }
   const bp = document.getElementById('btnParent');
   if (bp) bp.classList.toggle('on', state.relMode === 'parent');
@@ -324,7 +382,8 @@ export function centerOnCard(card) {
 }
 
 export function locateRoot() {
-  return centerOnCard(cardById(state.ROOT_ID));
+  const id = state.focusId != null ? state.focusId : state.ROOT_ID;
+  return centerOnCard(cardById(id));
 }
 
 /** 跳到最新的节点（id 最大的那个）并居中。 */

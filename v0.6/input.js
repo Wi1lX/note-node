@@ -16,7 +16,8 @@ import {
   nudge, scaleSelected, deleteSelected, undo, redo,
   createChild, createSibling, runTidy, runTidySmart,
   addTextNode, addImageNode, childDropPoint,
-  toggleGroup, toggleAllCollapsed, startPickChild, detachChildren, cancelPickChild,
+  toggleGroup, toggleOneLevel, toggleSubtree, startPickChild, detachChildren, cancelPickChild,
+  enterFocus, exitFocus,
 } from './actions.js';
 
 const stage = document.getElementById('stage');
@@ -99,6 +100,18 @@ export function startMarquee(e) {
 export function bindStage() {
   stage.addEventListener('contextmenu', function (e) { e.preventDefault(); });
 
+  // 聚焦路径条：点哪一级就跳哪一级，「全部」退出
+  const crumb = document.getElementById('crumb');
+  if (crumb) {
+    crumb.addEventListener('click', function (e) {
+      const btn = e.target && e.target.closest ? e.target.closest('button[data-focus]') : null;
+      if (!btn) return;
+      const v = btn.dataset.focus;
+      if (v === 'none') exitFocus();
+      else enterFocus(Number(v));
+    });
+  }
+
   stage.addEventListener('pointerdown', function (e) {
     if (e.target.closest('.card')) return;
     // 连接模式中点空白 = 放弃这次连接
@@ -119,15 +132,23 @@ export function bindStage() {
     }
   });
 
+  // 滚轮：普通 = 画布上下移动；Ctrl+滚轮 = 以光标为中心缩放
   stage.addEventListener('wheel', function (e) {
     e.preventDefault();
-    const r = stage.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    const before = { x: (mx - view.x) / view.k, y: (my - view.y) / view.k };
-    const k = Math.min(2.5, Math.max(0.2, view.k * (e.deltaY < 0 ? 1.1 : 0.9)));
-    view.k = k;
-    view.x = mx - before.x * k;
-    view.y = my - before.y * k;
+    const line = e.deltaMode === 1 ? 16 : (e.deltaMode === 2 ? stage.clientHeight : 1);
+    const dy = (e.deltaY || 0) * line;
+
+    if (e.ctrlKey || e.metaKey) {
+      const r = stage.getBoundingClientRect();
+      const mx = e.clientX - r.left, my = e.clientY - r.top;
+      const before = { x: (mx - view.x) / view.k, y: (my - view.y) / view.k };
+      const k = Math.min(2.5, Math.max(0.2, view.k * (dy < 0 ? 1.1 : 0.9)));
+      view.k = k;
+      view.x = mx - before.x * k;
+      view.y = my - before.y * k;
+    } else {
+      view.y -= dy;   // 向下滚 → 内容向上走，看到下方
+    }
     applyView();
   }, { passive: false });
 }
@@ -174,11 +195,23 @@ export function bindKeys() {
     }
     if (mod) return;
 
-    // ---- z 前缀：za = 全部折叠/展开切换 ----
+    // ---- z 前缀：za 整棵折叠，zi 进入节点，zo 退出 ----
     if (zTimer && e.key === 'a') {
       e.preventDefault();
       clearTimeout(zTimer); zTimer = null;
-      toggleAllCollapsed();
+      toggleSubtree();
+      return;
+    }
+    if (zTimer && e.key === 'v') {
+      e.preventDefault();
+      clearTimeout(zTimer); zTimer = null;
+      enterFocus(selectedCard() ? selectedCard().id : null);
+      return;
+    }
+    if (zTimer && e.key === 'b') {
+      e.preventDefault();
+      clearTimeout(zTimer); zTimer = null;
+      exitFocus();
       return;
     }
 
@@ -199,7 +232,11 @@ export function bindKeys() {
 
     let handled = true;
     switch (e.key) {
-      case 'Escape': clearPrefixes(); cancelPickChild(); selectOnly(null); break;
+      case 'Escape':
+        clearPrefixes(); cancelPickChild();
+        if (state.focusId != null) { exitFocus(); break; }   // 聚焦时 Esc 先退一层视角
+        selectOnly(null);
+        break;
       case 'h': case 'ArrowLeft': spatialGo('left'); break;
       case 'l': case 'ArrowRight': spatialGo('right'); break;
       case 'j': case 'ArrowDown': spatialGo('down'); break;
@@ -216,8 +253,8 @@ export function bindKeys() {
       case '-': case '_': scaleSelected(1 / 1.1); break;
       case 'u': undo(); break;
       case 'z': {
-        if (zTimer) { clearTimeout(zTimer); zTimer = null; toggleAllCollapsed(); }
-        else { zTimer = setTimeout(function () { zTimer = null; toggleAllCollapsed(); }, 350); }
+        if (zTimer) { clearTimeout(zTimer); zTimer = null; toggleOneLevel(); }
+        else { zTimer = setTimeout(function () { zTimer = null; toggleOneLevel(); }, 350); }
         break;
       }
       case 'G': locateNewest(); break;

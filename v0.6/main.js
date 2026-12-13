@@ -11,9 +11,10 @@ import {
   addTextNode, clearAll, restoreFrom, defaultParent,
   bindSelected, unbindSelected, unlinkSelected, deleteSelected, enterMode,
   addImageNode, childDropPoint, buildTree, runTidy,
+  renameCurrentCanvas, setRefreshListHook, resetFocus,
 } from './actions.js';
 import { parseOpml } from './importers.js';
-import { tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast, saveAsset, loadAsset } from './io.js';
+import { tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast, saveAsset, loadAsset, renameCanvasFile, syncCanvasNames } from './io.js';
 import { clearHistory } from './history.js';
 import { loadSettings, openSettings } from './settings.js';
 import { bindStage, bindKeys, bindPaste } from './input.js';
@@ -64,6 +65,7 @@ async function openCanvas(id) {
     createEmptyCanvas();
   }
   if (data && data.view) { Object.assign(view, data.view); applyView(); }
+  resetFocus();                 // 换画布后不能沿用上一张的聚焦状态
   await migrateAssets();
   refreshList(); updateStatus();
 }
@@ -93,7 +95,7 @@ function createEmptyCanvas() {
   clearAll();
   state.seq = 0;
   view.x = 0; view.y = 0; view.k = 1;
-  const root = addTextNode(340, 120, '根节点\n\n双击改名。新建的节点默认挂在根节点下面。', null);
+  const root = addTextNode(340, 120, state.currentName || '未命名画布', null);
   state.ROOT_ID = root.id;
   applyView(); locateRoot();
   state.suppressHistory = false;
@@ -108,6 +110,10 @@ async function newCanvas() {
   state.currentName = name;
   createEmptyCanvas();
   await doSave();
+  // 目录直接按名字建，别留一个 id 命名的目录
+  const r = await renameCanvasFile(state.currentCanvas, name);
+  if (r.id) { state.currentCanvas = r.id; localStorage.setItem('node:last', r.id); }
+  state.currentName = r.name || name;
   await refreshList();
 }
 
@@ -115,9 +121,7 @@ async function renameCanvas() {
   if (!state.currentCanvas) return;
   const next = prompt('新名字：', state.currentName || state.currentCanvas);
   if (!next || next === state.currentName) return;
-  state.currentName = next;      // 只改元数据，不动文件
-  doSave();
-  refreshList();
+  await renameCurrentCanvas(next);   // 根节点文字 + 侧边栏 + 文件夹名一起改
 }
 
 async function removeCanvas() {
@@ -185,6 +189,17 @@ async function boot() {
     const msg = await tauriCmd('migrate_storage');
     if (msg) toast(msg);
   } catch (e) {}
+  // 目录名统一成画布名（id 命名的目录改成名字）
+  try {
+    const renamed = await syncCanvasNames();
+    if (renamed.length) {
+      const last0 = localStorage.getItem('node:last');
+      const hit = renamed.find(function (r) { return r.from === last0; });
+      if (hit) localStorage.setItem('node:last', hit.to);
+      toast('已同步 ' + renamed.length + ' 个画布目录名');
+    }
+  } catch (e) {}
+  setRefreshListHook(function () { refreshList(); });
   try {
     const vp = await tauriCmd('vault_path');
     const el = document.getElementById('vaultPath');
@@ -231,7 +246,11 @@ async function importFile(input) {
   state.suppressHistory = false;
   clearHistory();                            // 导入本身不进撤销栈
   locateRoot();
-  doSave();
+  await doSave();
+  // 目录名跟着文档标题走
+  const r = await renameCanvasFile(state.currentCanvas, state.currentName || baseName);
+  if (r.id) { state.currentCanvas = r.id; localStorage.setItem('node:last', r.id); }
+  state.currentName = r.name || state.currentName;
   refreshList(); updateStatus();
   toast('导入了 ' + cards.length + ' 个节点');
 }

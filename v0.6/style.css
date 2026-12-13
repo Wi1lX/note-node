@@ -76,10 +76,21 @@ body.show-groups .group { display:block; }
 #bar .status { margin-left:8px; font-size:12px; color:var(--ink2); align-self:center; }
 #bar .sepbar { width:1px; height:22px; background:#2c3444; margin:0 4px; }
 
-#hint { position:fixed; left:240px; bottom:12px; font-size:12px; color:#8b96b0; line-height:1.8;
-  max-width:70vw; }
 #zoom { position:fixed; right:12px; bottom:12px; font-size:12px; color:#c3cde2;
   background:#1a1f2ad9; border:1px solid #2b3344; border-radius:8px; padding:5px 10px; }
+
+/* 聚焦路径条：放在顶部工具栏下面，避免重叠 */
+#crumb { position:absolute; left:14px; top:56px; z-index:50; display:flex; align-items:center;
+  flex-wrap:wrap; gap:2px; max-width:calc(100% - 40px); padding:5px 8px;
+  background:#141923e6; border:1px solid #2b3344; border-radius:10px; }
+#crumb[hidden] { display:none; }
+#crumb button { background:transparent; border:0; color:#9fb3d1; font-size:12px;
+  padding:3px 6px; border-radius:6px; cursor:pointer; max-width:180px;
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#crumb button:hover { background:#232b3a; color:#dfe8f7; }
+#crumb button:last-child { color:#dfe8f7; font-weight:600; }
+.crumb-sep { color:#4a586e; font-size:12px; }
+
 
 /* 设置页 */
 .settings-layer { position:fixed; inset:0; background:#0009; z-index:200;

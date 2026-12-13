@@ -88,8 +88,9 @@ export function tidyLayout(cards, links, groups, measure, scopeRootId, opts) {
   for (const u of units.values()) {
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
     for (const m of u.members) {
+      const w = m.w > 4 ? m.w : 220;   // 宽度为 0 的历史数据按默认宽度算，别把树压成一条线
       minX = Math.min(minX, m.x); minY = Math.min(minY, m.y);
-      maxX = Math.max(maxX, m.x + m.w); maxY = Math.max(maxY, m.y + measure(m));
+      maxX = Math.max(maxX, m.x + w); maxY = Math.max(maxY, m.y + measure(m));
     }
     u.x0 = minX; u.y0 = minY; u.w = maxX - minX; u.h = maxY - minY;
   }
