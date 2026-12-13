@@ -38,42 +38,72 @@ fn sanitize(name: &str) -> String {
     name.chars().map(|c| if BAD.contains(&c) { '_' } else { c }).collect()
 }
 
+/// 侧边栏的一项。文件名（= id）和显示名分开：
+/// 改名只改 JSON 里的 name，不动文件。
+#[derive(serde::Serialize)]
+struct CanvasEntry {
+    id: String,
+    name: String,
+    updated: u64,
+}
+
 #[tauri::command]
 fn vault_path() -> Result<String, String> {
     Ok(vault_dir()?.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-fn list_canvases() -> Result<Vec<String>, String> {
+fn list_canvases() -> Result<Vec<CanvasEntry>, String> {
     let dir = vault_dir()?.join("canvases");
-    let mut out: Vec<String> = Vec::new();
+    let mut out: Vec<CanvasEntry> = Vec::new();
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let p = entry.map_err(|e| e.to_string())?.path();
-        if p.extension().map(|x| x == "json").unwrap_or(false) {
-            if let Some(stem) = p.file_stem() {
-                out.push(stem.to_string_lossy().to_string());
-            }
+        if !p.extension().map(|x| x == "json").unwrap_or(false) {
+            continue;
         }
+        let id = match p.file_stem() {
+            Some(s) => s.to_string_lossy().to_string(),
+            None => continue,
+        };
+        if id.is_empty() {
+            continue;
+        }
+        let raw = fs::read_to_string(&p).unwrap_or_default();
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).unwrap_or(serde_json::Value::Null);
+        let name = parsed
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| id.clone());
+        let updated = fs::metadata(&p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        out.push(CanvasEntry { id, name, updated });
     }
-    out.sort();
+    out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 
 #[tauri::command]
-fn load_canvas(name: String) -> Result<String, String> {
-    let p = vault_dir()?.join("canvases").join(format!("{}.json", sanitize(&name)));
+fn load_canvas(id: String) -> Result<String, String> {
+    let p = vault_dir()?.join("canvases").join(format!("{}.json", sanitize(&id)));
     fs::read_to_string(p).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn save_canvas(name: String, json: String) -> Result<(), String> {
-    let p = vault_dir()?.join("canvases").join(format!("{}.json", sanitize(&name)));
+fn save_canvas(id: String, json: String) -> Result<(), String> {
+    let p = vault_dir()?.join("canvases").join(format!("{}.json", sanitize(&id)));
     fs::write(p, json).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn delete_canvas(name: String) -> Result<(), String> {
-    let p = vault_dir()?.join("canvases").join(format!("{}.json", sanitize(&name)));
+fn delete_canvas(id: String) -> Result<(), String> {
+    let p = vault_dir()?.join("canvases").join(format!("{}.json", sanitize(&id)));
     if p.exists() {
         fs::remove_file(p).map_err(|e| e.to_string())?;
     }

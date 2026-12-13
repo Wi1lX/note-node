@@ -1,10 +1,12 @@
 // 动作层：一次操作里“改数据 + 重渲染 + 存盘”的完整编排。
 //
+// 每个会改数据的动作都用 withHistory 包住：它负责在开始时给数据拍“前像”，
+// 结束时 diff 出变化量交给 history.js。所以这里不再手工 pushHistory。
+//
 // 放在渲染层之上、输入层之下：
 //   render 只画，input 只收事件，actions 决定“一次点击到底发生了什么”。
-// 拖动和缩放手柄也挂在这里，因为拖动松手可能换父级（那是结构改动，不只是视觉）。
 
-import { cards, links, groups, selected, view, state, cardById, pushHistory, snapshot, undoStack, redoStack } from './state.js';
+import { cards, links, groups, selected, view, state, cardById } from './state.js';
 import { descendantsOf, affectedBy, childLinkOf, hasDirectLink, normalizeGroup } from './graph.js';
 import { cardHeight } from './measure.js';
 import {
@@ -14,25 +16,61 @@ import {
 } from './render.js';
 import { scheduleSave, toast } from './io.js';
 import { tidyLayout } from './layout.js';
+import {
+  withHistory, begin, end,
+  undo as histUndo, redo as histRedo, configureHistory,
+} from './history.js';
 
 // ================= 新建节点 =================
 export function addTextNode(x, y, text, parent) {
-  pushHistory();
-  const card = { id: ++state.seq, type: 'text', x: x, y: y, w: 64, text: text || '', collapsed: false };
-  cards.push(card);
-  renderText(card);
-  attachDrag(card.el, card);
-  if (parent) links.push({ parent: parent.id, child: card.id });
-  refreshVisibility(); redrawEdges();
-  return card;
+  return withHistory('新建节点', function () {
+    const card = { id: ++state.seq, type: 'text', x: x, y: y, w: 64, text: text || '', collapsed: false };
+    cards.push(card);
+    renderText(card);
+    attachDrag(card.el, card);
+    if (parent) links.push({ parent: parent.id, child: card.id });
+    refreshVisibility(); redrawEdges();
+    return card;
+  });
+}
+
+/** 子节点落点：父节点右侧一列，纵向排到已有子节点下面（避免叠在一起）。 */
+export function childDropPoint(parent) {
+  let y = parent.y;
+  for (const l of links) {
+    if (l.parent !== parent.id) continue;
+    const c = cardById(l.child);
+    if (c) y = Math.max(y, c.y + cardHeight(c) + 40);
+  }
+  return { x: parent.x + parent.w + 110, y: y };
+}
+
+/** 落一张图片节点（dataURL 已就绪，宽高比由调用方探好）。 */
+export function addImageNode(parent, dataUrl, ratio, atY) {
+  return withHistory('插入图片', function () {
+    const p = parent || cardById(state.ROOT_ID);
+    const card = {
+      id: ++state.seq, type: 'image',
+      x: p.x + p.w + 110, y: (atY == null ? p.y : atY),
+      w: 380, src: dataUrl, ratio: ratio || 1, collapsed: false,
+    };
+    cards.push(card);
+    renderImage(card);
+    attachResize(card.el, card);
+    attachDrag(card.el, card);
+    links.push({ parent: p.id, child: card.id });
+    refreshVisibility(); redrawEdges(); scheduleSave();
+    return card;
+  });
 }
 
 export function createChild() {
   const cur = selectedCard();
   if (!cur) return;
-  const n = addTextNode(cur.x + cur.w + 110, cur.y, '', cur);
-  selectOnly(n.id);
-  startEditing(n);
+  withHistory('新建子节点', function () {
+    const n = addTextNode(cur.x + cur.w + 110, cur.y, '', cur);
+    selectOnly(n.id);
+    startEditing(n);  });
 }
 
 export function createSibling() {
@@ -41,9 +79,11 @@ export function createSibling() {
   const l = childLinkOf(cur.id);
   const p = l ? cardById(l.parent) : null;
   if (!p) { createChild(); return; }
-  const n = addTextNode(cur.x, cur.y + cardHeight(cur) + 40, '', p);
-  selectOnly(n.id);
-  startEditing(n);
+  withHistory('新建同级节点', function () {
+    const n = addTextNode(cur.x, cur.y + cardHeight(cur) + 40, '', p);
+    selectOnly(n.id);
+    startEditing(n);
+  });
 }
 
 export function defaultParent() {
@@ -55,59 +95,69 @@ export function defaultParent() {
 export function deleteSelected() {
   if (!selected.size) { toast('先选中节点'); return; }
   if (selected.has(state.ROOT_ID)) { toast('根节点不能删除'); return; }
-  pushHistory();
-  const ids = [...selected];
-  for (const id of ids) { const c = cardById(id); if (c && c.el) c.el.remove(); }
-  for (let i = cards.length - 1; i >= 0; i--) if (ids.indexOf(cards[i].id) >= 0) cards.splice(i, 1);
-  for (let i = links.length - 1; i >= 0; i--) if (ids.indexOf(links[i].parent) >= 0 || ids.indexOf(links[i].child) >= 0) links.splice(i, 1);
-  for (let i = groups.length - 1; i >= 0; i--) {
-    groups[i].members = groups[i].members.filter(function (m) { return ids.indexOf(m) < 0; });
-    if (groups[i].members.length < 2) { if (groups[i].el) groups[i].el.remove(); groups.splice(i, 1); }
-  }
-  selected.clear(); refreshSelection(); updateStatus(); refreshVisibility(); redrawEdges(); scheduleSave();
+  withHistory('删除节点', function () {
+    const ids = [...selected];
+    for (const id of ids) {
+      const c = cardById(id);
+      if (c && c.el) c.el.remove();
+      const i = cards.findIndex(x => x.id === id);
+      if (i >= 0) cards.splice(i, 1);
+    }
+    for (let i = links.length - 1; i >= 0; i--) {
+      if (ids.indexOf(links[i].parent) >= 0 || ids.indexOf(links[i].child) >= 0) links.splice(i, 1);
+    }
+    for (let i = groups.length - 1; i >= 0; i--) {
+      groups[i].members = groups[i].members.filter(function (m) { return ids.indexOf(m) < 0; });
+      if (groups[i].members.length < 2) { if (groups[i].el) groups[i].el.remove(); groups.splice(i, 1); }
+    }
+    selected.clear(); refreshSelection(); updateStatus(); refreshVisibility(); redrawEdges(); scheduleSave();
+  });
 }
 
 export function bindSelected() {
   if (selected.size < 2) { toast('先选中 2 个以上节点'); return; }
-  pushHistory();
-  const ids = [...selected];
-  const touched = groups.filter(function (g) { return g.members.some(function (m) { return ids.indexOf(m) >= 0; }); });
-  const merged = new Set(ids);
-  for (const g of touched) for (const m of g.members) merged.add(m);
-  for (const g of touched) { if (g.el) g.el.remove(); const i = groups.indexOf(g); if (i >= 0) groups.splice(i, 1); }
-  const g = { id: 'g' + (++state.seq), members: [...merged] };
-  groups.push(g);
-  normalizeGroup(g);
-  renderGroupsLayer(); redrawEdges(); scheduleSave();
-  toast('已绑定 ' + merged.size + ' 个节点');
-  selectOnly(null);
+  withHistory('绑定组', function () {
+    const ids = [...selected];
+    const touched = groups.filter(function (g) { return g.members.some(function (m) { return ids.indexOf(m) >= 0; }); });
+    const merged = new Set(ids);
+    for (const g of touched) for (const m of g.members) merged.add(m);
+    for (const g of touched) { if (g.el) g.el.remove(); const i = groups.indexOf(g); if (i >= 0) groups.splice(i, 1); }
+    const g = { id: 'g' + (++state.seq), members: [...merged] };
+    groups.push(g);
+    normalizeGroup(g);
+    renderGroupsLayer(); redrawEdges(); scheduleSave();
+    toast('已绑定 ' + merged.size + ' 个节点');
+    selectOnly(null);
+  });
 }
 
 export function unbindSelected() {
   if (!selected.size) { toast('先选中节点'); return; }
-  pushHistory();
-  const ids = [...selected];
-  let n = 0;
-  for (let i = groups.length - 1; i >= 0; i--) {
-    if (groups[i].members.some(function (m) { return ids.indexOf(m) >= 0; })) {
-      if (groups[i].el) groups[i].el.remove();
-      groups.splice(i, 1); n++;
+  withHistory('解绑', function () {
+    const ids = [...selected];
+    let n = 0;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      if (groups[i].members.some(function (m) { return ids.indexOf(m) >= 0; })) {
+        if (groups[i].el) groups[i].el.remove();
+        groups.splice(i, 1); n++;
+      }
     }
-  }
-  redrawEdges(); scheduleSave();
-  toast(n ? ('已解除 ' + n + ' 个绑定') : '没有绑定');
+    redrawEdges(); scheduleSave();
+    toast(n ? ('已解除 ' + n + ' 个绑定') : '没有绑定');
+  });
 }
 
 export function unlinkSelected() {
   if (!selected.size) { toast('先选中节点'); return; }
-  pushHistory();
-  const ids = [...selected];
-  let n = 0;
-  for (let i = links.length - 1; i >= 0; i--) {
-    if (ids.indexOf(links[i].parent) >= 0 || ids.indexOf(links[i].child) >= 0) { links.splice(i, 1); n++; }
-  }
-  refreshVisibility(); redrawEdges(); scheduleSave();
-  toast(n ? ('已断开 ' + n + ' 条') : '没有连线');
+  withHistory('断开父子', function () {
+    const ids = [...selected];
+    let n = 0;
+    for (let i = links.length - 1; i >= 0; i--) {
+      if (ids.indexOf(links[i].parent) >= 0 || ids.indexOf(links[i].child) >= 0) { links.splice(i, 1); n++; }
+    }
+    refreshVisibility(); redrawEdges(); scheduleSave();
+    toast(n ? ('已断开 ' + n + ' 条') : '没有连线');
+  });
 }
 
 // ================= 换父级 =================
@@ -118,21 +168,23 @@ export function reparent(childId, newParentId) {
   if (childId === newParentId) return false;
   if (descendantsOf(childId).has(newParentId)) return false;
   if (hasDirectLink(newParentId, childId)) return false;
-  pushHistory();
-  for (let i = links.length - 1; i >= 0; i--) if (links[i].child === childId) links.splice(i, 1);
-  links.push({ parent: newParentId, child: childId });
 
-  const set = affectedBy(childId);
-  const newX = np.x + np.w + 110;
-  const newY = np.y + 20;
-  const dx = newX - child.x, dy = newY - child.y;
-  for (const id of set) {
-    const c = cardById(id); if (!c) continue;
-    c.x += dx; c.y += dy;
-    if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
-  }
-  renderGroupsLayer(); refreshVisibility(); redrawEdges(); scheduleSave();
-  return true;
+  return withHistory('换父级', function () {
+    for (let i = links.length - 1; i >= 0; i--) if (links[i].child === childId) links.splice(i, 1);
+    links.push({ parent: newParentId, child: childId });
+
+    const set = affectedBy(childId);
+    const newX = np.x + np.w + 110;
+    const newY = np.y + 20;
+    const dx = newX - child.x, dy = newY - child.y;
+    for (const id of set) {
+      const c = cardById(id); if (!c) continue;
+      c.x += dx; c.y += dy;
+      if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
+    }
+    renderGroupsLayer(); refreshVisibility(); redrawEdges(); scheduleSave();
+    return true;
+  });
 }
 
 // ================= 连父子模式 =================
@@ -143,7 +195,7 @@ export function enterMode(next) {
   updateStatus();
 }
 
-export function onCardClickForRelation(card) {
+function onCardClickForRelation(card) {
   if (state.relMode !== 'parent') return false;
   if (!state.parentPick) {
     state.parentPick = card.id;
@@ -151,12 +203,13 @@ export function onCardClickForRelation(card) {
     return true;
   }
   if (state.parentPick !== card.id) {
-    pushHistory();
-    links.push({ parent: state.parentPick, child: card.id });
-    state.parentPick = null;
-    selectOnly(null);
-    state.relMode = 'idle';
-    redrawEdges(); scheduleSave(); updateStatus();
+    withHistory('连线', function () {
+      links.push({ parent: state.parentPick, child: card.id });
+      state.parentPick = null;
+      selectOnly(null);
+      state.relMode = 'idle';
+      redrawEdges(); scheduleSave(); updateStatus();
+    });
   }
   return true;
 }
@@ -164,48 +217,61 @@ export function onCardClickForRelation(card) {
 // ================= 移动 / 缩放 =================
 export function nudge(dx, dy) {
   const cur = selectedCard(); if (!cur) return;
-  pushHistory();
-  const set = affectedBy(cur.id);
-  for (const id of set) {
-    const c = cardById(id); if (!c) continue;
-    c.x += dx; c.y += dy;
-    if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
-  }
-  for (const g of groups) positionGroup(g);
-  redrawEdges(); scheduleSave();
+  withHistory('移动节点', function () {
+    const set = affectedBy(cur.id);
+    for (const id of set) {
+      const c = cardById(id); if (!c) continue;
+      c.x += dx; c.y += dy;
+      if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
+    }
+    for (const g of groups) positionGroup(g);
+    redrawEdges(); scheduleSave();
+  });
 }
 
 export function scaleSelected(f) {
   const cur = selectedCard();
   if (!cur || cur.type !== 'image') return;
-  pushHistory();
-  const w = Math.max(40, Math.round(cur.w * f));
-  cur.w = w;
-  if (cur.el) { cur.el.style.width = w + 'px'; cur.el.style.height = Math.round(w / (cur.ratio || 1)) + 'px'; }
-  for (const g of groups) positionGroup(g);
-  redrawEdges(); scheduleSave();
+  withHistory('缩放图片', function () {
+    const w = Math.max(40, Math.round(cur.w * f));
+    cur.w = w;
+    if (cur.el) { cur.el.style.width = w + 'px'; cur.el.style.height = Math.round(w / (cur.ratio || 1)) + 'px'; }
+    for (const g of groups) positionGroup(g);
+    redrawEdges(); scheduleSave();
+  });
 }
 
 export function toggleCollapse() {
   const c = selectedCard();
   if (!c) return;
   if (!descendantsOf(c.id).size) return;
-  pushHistory();
-  c.collapsed = !c.collapsed;
-  refreshVisibility(); scheduleSave();
+  withHistory('收起/展开', function () {
+    c.collapsed = !c.collapsed;
+    refreshVisibility(); scheduleSave();
+  });
 }
 
 // ================= 一键整理 =================
 export function runTidy(scopeId) {
   if (!cards.length) return;
-  pushHistory();
-  const ok = tidyLayout(cards, links, groups, cardHeight, scopeId);
-  if (!ok) return;
-  applyPositions();
-  renderGroupsLayer(); redrawEdges(); scheduleSave();
+  withHistory('整理', function () {
+    const ok = tidyLayout(cards, links, groups, cardHeight, scopeId);
+    if (!ok) return;
+    applyPositions();
+    renderGroupsLayer(); redrawEdges(); scheduleSave();
+  });
 }
 
 // ================= 撤销 / 重做 =================
+export function undo() {
+  if (histUndo()) scheduleSave();
+}
+
+export function redo() {
+  if (histRedo()) scheduleSave();
+}
+
+// ================= 加载（不记历史） =================
 export function restoreFrom(json) {
   const data = JSON.parse(json);
   state.suppressHistory = true;
@@ -226,20 +292,6 @@ export function restoreFrom(json) {
   }
   renderGroupsLayer(); refreshVisibility(); redrawEdges(); updateStatus();
   state.suppressHistory = false;
-}
-
-export function undo() {
-  if (!undoStack.length) return;
-  redoStack.push(snapshot());
-  restoreFrom(undoStack.pop());
-  scheduleSave();
-}
-
-export function redo() {
-  if (!redoStack.length) return;
-  undoStack.push(snapshot());
-  restoreFrom(redoStack.pop());
-  scheduleSave();
 }
 
 export function clearAll() {
@@ -273,13 +325,13 @@ export function attachDrag(el, card) {
     const origin = new Map([...set].map(function (id) {
       const c = cardById(id); return [id, { x: c.x, y: c.y }];
     }));
-    let moved = false, lastX = start.x, lastY = start.y;
+    let moved = false, dragging = false, lastX = start.x, lastY = start.y;
     const prevZ = el.style.zIndex;
     el.style.zIndex = 9999;
 
     function move(ev) {
       if (!moved && Math.abs(ev.clientX - start.x) + Math.abs(ev.clientY - start.y) < 4) return;
-      if (!moved && freeMove) pushHistory();
+      if (!moved && freeMove) { begin('移动节点'); dragging = true; }
       moved = true;
       lastX = ev.clientX; lastY = ev.clientY;
       if (!freeMove) return;
@@ -297,6 +349,7 @@ export function attachDrag(el, card) {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       el.style.zIndex = prevZ;
+      if (dragging) { end(); dragging = false; }
       if (!moved || freeMove) return;
       const exclude = new Set([card.id, ...descendantsOf(card.id)]);
       let target = cardAtPoint(lastX, lastY, exclude);
@@ -314,7 +367,9 @@ export function attachResize(el, card) {
   grip.className = 'grip';
   grip.addEventListener('pointerdown', function (e) {
     e.stopPropagation(); e.preventDefault();
-    pushHistory();
+    // 拖拽是持续手势：按下开事务，松手才结束（不能用 withHistory 包一层，
+    // 那样函数返回时就结束了，拖动过程全都不进历史）。
+    begin('缩放图片');
     const startX = e.clientX, startW = el.offsetWidth;
     function move(ev) {
       const w = Math.max(40, Math.round(startW + (ev.clientX - startX) / view.k));
@@ -327,9 +382,34 @@ export function attachResize(el, card) {
       window.removeEventListener('pointerup', up);
       for (const g of groups) positionGroup(g);
       redrawEdges(); scheduleSave();
+      end();
     }
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
   });
   el.appendChild(grip);
 }
+
+// ================= 撤销的渲染钩子 =================
+configureHistory({
+  mount(c) {
+    if (c.type === 'image') { renderImage(c); attachResize(c.el, c); }
+    else renderText(c);
+    attachDrag(c.el, c);
+  },
+  unmount(c) { if (c.el) c.el.remove(); },
+  sync(c) {
+    if (!c.el) return;
+    c.el.style.left = c.x + 'px';
+    c.el.style.top = c.y + 'px';
+    if (c.type === 'image') {
+      c.el.style.width = c.w + 'px';
+      c.el.style.height = Math.round(c.w / (c.ratio || 1)) + 'px';
+    } else if (c.body && c.body.textContent !== (c.text || '')) {
+      c.body.textContent = c.text || '';
+    }
+  },
+  after() {
+    refreshVisibility(); redrawEdges(); renderGroupsLayer(); updateStatus();
+  },
+});

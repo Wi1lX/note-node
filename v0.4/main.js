@@ -1,24 +1,23 @@
 // 装配层：把各层接起来，提供工具栏/侧边栏动作，最后启动。
 //
 // 只有这里 import 所有模块；其他文件都只依赖下层。
-// 为了让 index.html 里的内联 onclick 继续可用，末尾把动作挂到 window 上
-// （后续可以改成 addEventListener，那时就能删掉那段）。
+// 侧边栏用 data-id + 事件委托，不再拼内联 onclick（画布名里有引号也不会坏）。
 
-import { cards, links, view, state, pushHistory } from './state.js';
+import { view, state } from './state.js';
 import {
-  applyView, locateRoot, updateStatus, renderImage, redrawEdges,
-  refreshVisibility, selectOnly, startEditing,
+  applyView, locateRoot, updateStatus, selectOnly, startEditing,
 } from './render.js';
 import {
   addTextNode, clearAll, restoreFrom, defaultParent,
   bindSelected, unbindSelected, unlinkSelected, deleteSelected, enterMode,
-  attachDrag, attachResize,
+  addImageNode, childDropPoint,
 } from './actions.js';
-import { tauriCmd, doSave, listCanvases, loadCanvas, scheduleSave, toast } from './io.js';
-import { bindStage, bindKeys } from './input.js';
+import { tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast } from './io.js';
+import { clearHistory } from './history.js';
+import { bindStage, bindKeys, bindPaste } from './input.js';
 
 // ================= 侧边栏 =================
-let listNames = [];
+let entries = [];          // [{ id, name }]
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, function (c) {
@@ -27,35 +26,47 @@ function escapeHtml(s) {
 }
 
 async function refreshList() {
-  listNames = (await listCanvases()) || [];
-  const box = document.getElementById('canvasList');
-  if (!listNames.length) {
-    state.currentCanvas = '笔记 1';
+  entries = (await listCanvases()) || [];
+  if (!entries.length) {
+    state.currentCanvas = newCanvasId();
+    state.currentName = '笔记 1';
     createEmptyCanvas();
     await doSave();
-    listNames = ['笔记 1'];
+    entries = (await listCanvases()) || [];
   }
-  if (box) {
-    box.innerHTML = listNames.map(function (n) {
-      return '<div class="item ' + (n === state.currentCanvas ? 'on' : '') + '" onclick="openCanvas(\'' + n.replace(/'/g, '') + '\')">' +
-        '<span class="dot"></span>' + escapeHtml(n) + '</div>';
-    }).join('');
-  }
+  const box = document.getElementById('canvasList');
+  if (!box) return;
+  box.innerHTML = entries.map(function (e) {
+    const on = e.id === state.currentCanvas ? ' on' : '';
+    return '<div class="item' + on + '" data-id="' + escapeHtml(e.id) + '">' +
+      '<span class="dot"></span>' + escapeHtml(e.name || e.id) + '</div>';
+  }).join('');
+  box.onclick = function (ev) {
+    const item = ev.target && ev.target.closest ? ev.target.closest('.item') : null;
+    if (item && item.dataset.id) openCanvas(item.dataset.id);
+  };
 }
 
-async function openCanvas(name) {
-  if (!name) return;
-  if (state.currentCanvas && state.currentCanvas !== name) doSave();
-  state.currentCanvas = name;
-  localStorage.setItem('node:last', name);
-  const data = await loadCanvas(name);
-  if (data) restoreFrom(JSON.stringify(data));
-  else createEmptyCanvas();
+async function openCanvas(id) {
+  if (!id) return;
+  if (state.currentCanvas && state.currentCanvas !== id) doSave();
+  state.currentCanvas = id;
+  localStorage.setItem('node:last', id);
+  clearHistory();               // 换画布后不能拿上一张的撤销记录来用
+  const data = await loadCanvas(id);
+  if (data) {
+    state.currentName = data.name || id;
+    restoreFrom(JSON.stringify(data));
+  } else {
+    state.currentName = id;
+    createEmptyCanvas();
+  }
   if (data && data.view) { Object.assign(view, data.view); applyView(); }
   refreshList(); updateStatus();
 }
 
-export function createEmptyCanvas() {
+function createEmptyCanvas() {
+  clearHistory();
   state.suppressHistory = true;
   clearAll();
   state.seq = 0;
@@ -69,36 +80,37 @@ export function createEmptyCanvas() {
 
 async function newCanvas() {
   doSave();
-  let i = listNames.length + 1, name = '笔记 ' + i;
-  while (listNames.indexOf(name) >= 0) { i++; name = '笔记 ' + i; }
-  state.currentCanvas = name;
+  let i = entries.length + 1, name = '笔记 ' + i;
+  while (entries.some(function (e) { return e.name === name; })) { i++; name = '笔记 ' + i; }
+  state.currentCanvas = newCanvasId();
+  state.currentName = name;
   createEmptyCanvas();
   await doSave();
-  listNames.push(name);
-  refreshList();
+  await refreshList();
 }
 
 async function renameCanvas() {
   if (!state.currentCanvas) return;
-  const next = prompt('新名字：', state.currentCanvas);
-  if (!next || next === state.currentCanvas) return;
-  const old = state.currentCanvas;
+  const next = prompt('新名字：', state.currentName || state.currentCanvas);
+  if (!next || next === state.currentName) return;
+  state.currentName = next;      // 只改元数据，不动文件
   doSave();
-  state.currentCanvas = next;
-  await doSave();
-  if (window.__TAURI__) await tauriCmd('delete_canvas', { name: old });
-  else { localStorage.removeItem('node:canvas:' + old); }
   refreshList();
 }
 
 async function removeCanvas() {
   if (!state.currentCanvas) return;
-  if (!confirm('删除「' + state.currentCanvas + '」？')) return;
-  const name = state.currentCanvas;
-  if (window.__TAURI__) await tauriCmd('delete_canvas', { name: name });
-  else localStorage.removeItem('node:canvas:' + name);
+  const label = state.currentName || state.currentCanvas;
+  if (!confirm('删除「' + label + '」？')) return;
+  const id = state.currentCanvas;
   state.currentCanvas = null;
-  refreshList();
+  state.currentName = '';
+  await deleteCanvas(id);
+  await refreshList();
+  if (!state.currentCanvas) {
+    const list = await listCanvases();
+    if (list.length) await openCanvas(list[0].id);
+  }
 }
 
 async function openVault() {
@@ -128,15 +140,8 @@ function insertImage(input) {
     probe.onload = function () {
       const p = defaultParent();
       if (!p) return;
-      pushHistory();
-      const card = { id: ++state.seq, type: 'image', x: p.x + p.w + 110, y: p.y, w: 380,
-        src: dataUrl, ratio: probe.naturalWidth / probe.naturalHeight, collapsed: false };
-      cards.push(card);
-      renderImage(card);
-      attachResize(card.el, card);
-      attachDrag(card.el, card);
-      links.push({ parent: p.id, child: card.id });
-      refreshVisibility(); redrawEdges(); scheduleSave();
+      const card = addImageNode(p, dataUrl,
+        probe.naturalWidth / probe.naturalHeight, childDropPoint(p).y);
       selectOnly(card.id);
     };
     probe.src = dataUrl;
@@ -148,6 +153,7 @@ function insertImage(input) {
 async function boot() {
   bindStage();
   bindKeys();
+  bindPaste();
   applyView();
   try {
     const vp = await tauriCmd('vault_path');
@@ -156,8 +162,9 @@ async function boot() {
   } catch (e) {}
   await refreshList();
   const last = localStorage.getItem('node:last');
-  const name = listNames.indexOf(last) >= 0 ? last : listNames[0];
-  await openCanvas(name);
+  const found = entries.find(function (e) { return e.id === last; });
+  const target = found ? found.id : (entries[0] && entries[0].id);
+  if (target) await openCanvas(target);
   setInterval(scheduleSave, 15000);
 }
 

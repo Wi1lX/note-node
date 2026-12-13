@@ -68,6 +68,13 @@ function makeEl(tag) {
     set(v) { el._html = String(v); if (el._html === '') el.children = []; },
     configurable: true,
   });
+  // 真实浏览器里改 className 会同步 classList，模拟器也要跟上，
+  // 否则 querySelector('.fold-badge') 这类选择器会永远查不到。
+  Object.defineProperty(el, 'className', {
+    get() { return Array.from(el._cls).join(' '); },
+    set(v) { el._cls = new Set(String(v).trim().split(/\s+/).filter(Boolean)); },
+    configurable: true,
+  });
   return el;
 }
 
@@ -139,6 +146,19 @@ globalThis.requestAnimationFrame = (cb) => setTimeout(cb, 0);
 globalThis.confirm = () => true;
 globalThis.prompt = () => null;
 
+// 粘贴用到的两个浏览器 API 的桩：FileReader 立刻给结果，Image 固定 100×50
+globalThis.FileReader = class {
+  readAsDataURL(file) {
+    this.result = file.__dataUrl;
+    setTimeout(() => { if (this.onload) this.onload(); }, 0);
+  }
+};
+globalThis.Image = class {
+  constructor() { this.naturalWidth = 100; this.naturalHeight = 50; }
+  set src(v) { this._src = v; setTimeout(() => { if (this.onload) this.onload(); }, 0); }
+  get src() { return this._src; }
+};
+
 // ---------------- 断言 ----------------
 let pass = 0, fail = 0;
 function ok(cond, name, extra) {
@@ -148,9 +168,10 @@ function ok(cond, name, extra) {
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 
 // ---------------- 跑 ----------------
-const { cards, links, groups, selected, state, cardById, snapshot } = await import('../state.js');
+const { cards, links, groups, selected, state, cardById } = await import('../state.js');
 const { serialize } = await import('../io.js');
 const actions = await import('../actions.js');
+const history = await import('../history.js');
 const { descendantsOf } = await import('../graph.js');
 
 await import('../main.js');
@@ -159,8 +180,9 @@ await wait(60);
 console.log('\n[1] 启动');
 ok(cards.length === 1, '启动后只有一个根节点', cards.length);
 ok(state.ROOT_ID != null && cardById(state.ROOT_ID) != null, '根节点 ID 有效');
-ok(state.currentCanvas === '笔记 1', '默认画布名', state.currentCanvas);
-ok(store.has('node:canvas:笔记 1'), '启动后已经存过盘');
+ok(state.currentName === '笔记 1', '默认画布名', state.currentName);
+ok(/^c[0-9a-z]+$/.test(state.currentCanvas), '画布用 id 不用名字', state.currentCanvas);
+ok(store.has('node:canvas:' + state.currentCanvas), '启动后已经存过盘', state.currentCanvas);
 
 const onclickNames = ['newCanvas', 'renameCanvas', 'removeCanvas', 'openVault', 'addText', 'pickImage',
   'insertImage', 'bindSelected', 'unbindSelected', 'unlinkSelected', 'enterMode', 'deleteSelected',
@@ -220,6 +242,76 @@ win.dispatch('pointermove', { clientX: 430, clientY: 340 });
 ok(dragCard.x === x0 + 30 && dragCard.y === y0 + 40, '拖动位移与鼠标一致', { dx: dragCard.x - x0, dy: dragCard.y - y0 });
 win.dispatch('pointerup', { clientX: 430, clientY: 340 });
 ok(selected.has(dragCard.id), '拖动后节点仍是选中态');
+
+console.log('\n[9] 连续 30 次移动 → 全部撤销');
+const deep = cardById(state.ROOT_ID);
+const baseX = deep.x;
+for (let i = 0; i < 30; i++) { selected.clear(); selected.add(deep.id); actions.nudge(1, 0); }
+ok(deep.x === baseX + 30, '连按 30 次右移', deep.x - baseX);
+for (let i = 0; i < 30; i++) actions.undo();
+ok(deep.x === baseX, '30 次撤销全部还原', deep.x);
+
+console.log('\n[10] 删除后撤销恢复');
+const beforeCount = cards.length;
+const victim = child.id;
+selected.clear(); selected.add(victim); actions.deleteSelected();
+ok(cards.length === beforeCount - 1, '删掉了一个节点', cards.length);
+actions.undo();
+ok(cards.length === beforeCount && !!cardById(victim), '撤销把节点恢复', cards.length);
+ok(!!cardById(victim).el, '恢复的节点有 DOM');
+
+console.log('\n[11] 步数上限（差量历史，不是整画布快照）');
+const startDepth = history.undoDepth();
+for (let i = 0; i < history.MAX_STEPS + 20; i++) {
+  selected.clear(); selected.add(state.ROOT_ID); actions.nudge(0, 1);
+}
+ok(history.undoDepth() <= history.MAX_STEPS, '步数不超过上限', history.undoDepth());
+ok(history.undoDepth() >= history.MAX_STEPS - 1, '旧步数被挤掉、新的保留', history.undoDepth());
+ok(history.memoryBytes() < history.MAX_BYTES, '内存占用在上限内', history.memoryBytes());
+
+console.log('\n[12] 折叠：父节点收起自己的所有子节点');
+const pFold = actions.addTextNode(200, 800, '父', null);
+const cFold = actions.addTextNode(420, 800, '子', pFold);
+const gFold = actions.addTextNode(620, 800, '孙', cFold);
+selected.clear(); selected.add(pFold.id);
+actions.toggleCollapse();
+ok(pFold.collapsed === true, '父节点标记为收起', pFold.collapsed);
+ok(cFold.el.style.display === 'none', '直接子节点被隐藏');
+ok(gFold.el.style.display === 'none', '孙节点也被隐藏（整棵子树）');
+ok(!!pFold.el.querySelector('.fold-badge'), '父节点出现 +N 角标');
+ok(pFold.el.style.display !== 'none', '父节点自己仍然可见');
+actions.undo();
+ok(pFold.collapsed === false && cFold.el.style.display !== 'none', '撤销后展开');
+
+console.log('\n[13] Ctrl+V 粘贴文字');
+const pasteParent = actions.addTextNode(300, 1400, '粘贴目标', null);
+selected.clear(); selected.add(pasteParent.id);
+win.dispatch('paste', {
+  clipboardData: { items: [], getData: () => '第一行\n第二行' },
+  preventDefault() {},
+});
+await wait(20);
+const pastedText = cards[cards.length - 1];
+ok(pastedText && pastedText.text === '第一行\n第二行', '整段文字进同一个节点', pastedText && pastedText.text);
+ok(links.some(l => l.parent === pasteParent.id && l.child === pastedText.id), '文字节点挂在选中节点下');
+ok(pastedText.x > pasteParent.x, '落在父节点右侧');
+
+console.log('\n[14] Ctrl+V 粘贴图片');
+selected.clear(); selected.add(pasteParent.id);
+const fileStub = { __dataUrl: 'data:image/png;base64,AAAA' };
+win.dispatch('paste', {
+  clipboardData: {
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => fileStub }],
+    getData: () => '',
+  },
+  preventDefault() {},
+});
+await wait(60);
+const pastedImg = cards.find(c => c.type === 'image');
+ok(!!pastedImg, '生成了图片节点');
+ok(pastedImg && pastedImg.ratio === 2, '宽高比来自图片本身', pastedImg && pastedImg.ratio);
+ok(pastedImg && pastedImg.src === fileStub.__dataUrl, '内容原样存为 dataURL');
+ok(pastedImg && links.some(l => l.parent === pasteParent.id && l.child === pastedImg.id), '图片节点挂在选中节点下');
 
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

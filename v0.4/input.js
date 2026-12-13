@@ -3,7 +3,7 @@
 // 这里没有任何业务判断（比如“松手要换父级”在 actions.reparent 里），
 // 只做坐标换算、命中判断、模式守卫、连击记时。
 
-import { cards, selected, view, state } from './state.js';
+import { cards, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus,
@@ -12,6 +12,7 @@ import {
 import {
   nudge, scaleSelected, deleteSelected, undo, redo,
   createChild, createSibling, toggleCollapse, runTidy,
+  addTextNode, addImageNode, childDropPoint,
 } from './actions.js';
 
 const stage = document.getElementById('stage');
@@ -178,4 +179,66 @@ export function bindKeys() {
     }
     if (handled) e.preventDefault();
   }, true);
+}
+
+// ================= 粘贴 =================
+// 编辑态不拦：输入框里的粘贴交给浏览器自己处理。
+// 其他时候：图片 → 图片子节点；文字 → 一个文字子节点（多行也不拆）。
+function readFileAsDataUrl(file) {
+  return new Promise(function (resolve, reject) {
+    const reader = new FileReader();
+    reader.onload = function () { resolve(reader.result); };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+function probeRatio(dataUrl) {
+  return new Promise(function (resolve) {
+    const img = new Image();
+    img.onload = function () { resolve((img.naturalWidth || 1) / (img.naturalHeight || 1)); };
+    img.onerror = function () { resolve(1); };
+    img.src = dataUrl;
+  });
+}
+
+async function onPaste(e) {
+  if (state.mode === 'edit') return;
+  const dt = e.clipboardData;
+  if (!dt) return;
+
+  const items = dt.items ? Array.from(dt.items) : [];
+  const files = items
+    .filter(function (it) { return it.kind === 'file' && /^image\//.test(it.type); })
+    .map(function (it) { return it.getAsFile ? it.getAsFile() : it; })
+    .filter(Boolean);
+  const text = dt.getData ? (dt.getData('text/plain') || '') : '';
+
+  if (!files.length && !text.trim()) return;
+  e.preventDefault();
+
+  const parent = selectedCard() || cardById(state.ROOT_ID);
+  if (!parent) return;
+
+  if (files.length) {
+    let y = childDropPoint(parent).y;
+    for (const file of files) {
+      try {
+        const dataUrl = await readFileAsDataUrl(file);
+        const ratio = await probeRatio(dataUrl);
+        const card = addImageNode(parent, dataUrl, ratio, y);
+        selectOnly(card.id);          // 选中新图，方便直接 = / - 调大小
+        y = card.y + Math.round(380 / ratio) + 40;
+      } catch (err) { /* 单张失败不影响其他 */ }
+    }
+    return;
+  }
+
+  const at = childDropPoint(parent);
+  const card = addTextNode(at.x, at.y, text, parent);
+  selectOnly(card.id);
+}
+
+export function bindPaste() {
+  window.addEventListener('paste', onPaste);
 }

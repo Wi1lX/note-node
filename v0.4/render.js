@@ -4,10 +4,11 @@
 // 拖动/缩放把手的挂载在 actions.js（那里才知道换父级、推撤销要做什么），
 // 这样依赖方向是 actions → render，不会互相 import。
 
-import { cards, links, groups, selected, view, state, cardById, pushHistory } from './state.js';
+import { cards, links, groups, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
 import { descendantsOf, hiddenSet } from './graph.js';
 import { scheduleSave } from './io.js';
+import { withHistory } from './history.js';
 
 const stage = document.getElementById('stage');
 const world = document.getElementById('world');
@@ -155,8 +156,13 @@ export function redrawEdges() {
     if (p.el.style.display === 'none' || c.el.style.display === 'none') continue;
     const a = anchorPoint(p, 'right');
     const b = anchorPoint(c, 'left');
-    const midX = Math.round(Math.max(a.x + 24, Math.min(b.x - 24, (a.x + b.x) / 2)));
-    const d = 'M ' + a.x + ' ' + a.y + ' L ' + midX + ' ' + a.y + ' L ' + midX + ' ' + b.y + ' L ' + b.x + ' ' + b.y;
+    // 贝塞尔：两端控制点沿水平方向伸出，保证线从卡片右侧「平着」出来、左侧「平着」进去。
+    // 子节点在父节点左边时（手动拖过），控制点方向跟着翻，避免线自己打个圈。
+    const reach = Math.max(30, Math.round(Math.abs(b.x - a.x) * 0.5));
+    const c1x = Math.round(a.x + reach);
+    const c2x = Math.round(b.x - reach);
+    const d = 'M ' + a.x + ' ' + a.y +
+      ' C ' + c1x + ' ' + a.y + ', ' + c2x + ' ' + b.y + ', ' + b.x + ' ' + b.y;
     const hot = selected.has(l.parent) || selected.has(l.child);
     const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
     path.setAttribute('d', d);
@@ -234,7 +240,12 @@ export function startEditing(card) {
   function finish() {
     if (state.editingId !== card.id) return;
     const text = (card.body.innerText != null ? card.body.innerText : card.body.textContent) || '';
-    if (text !== card.text) { pushHistory(); card.text = text; }
+    if (text !== card.text) {
+      withHistory('编辑文字', function () {
+        card.text = text;
+        card.w = card.el.offsetWidth;   // 文字改了宽度也会变，一起记进这一步
+      });
+    }
     state.editingId = null; state.mode = 'normal';
     card.el.classList.remove('editing');
     card.body.contentEditable = 'false';

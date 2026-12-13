@@ -10,21 +10,23 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 
 | 路径 | 作用 |
 |---|---|
-| `ui/index.html` | 页面骨架 + 侧边栏 + 工具栏（只引入 `main.js`） |
-| `ui/style.css` | 全部样式 |
-| `ui/state.js` | 数据源：节点 / 连线 / 组 / 选中 / 视图 / 撤销栈 |
-| `ui/graph.js` | 树与组的结构算法（只读 state，不碰 DOM） |
-| `ui/measure.js` | 卡片高度的唯一来源 |
-| `ui/layout.js` | 一键整理，纯计算（不 import DOM / state） |
-| `ui/render.js` | 视图层：坐标换算、命中检测、卡片/组/连线渲染 |
-| `ui/io.js` | 存储（Tauri / localStorage）+ 系统提示 |
-| `ui/actions.js` | 动作层：一次操作 = 改数据 + 重渲染 + 存盘 |
-| `ui/input.js` | 指针与键盘 |
-| `ui/main.js` | 装配、侧边栏/工具栏动作、启动 |
-| `ui/dev.cmd` | **双击开发预览**：起服务 + 开浏览器，改完自动刷新 |
-| `ui/serve.mjs` | 本地静态服务（127.0.0.1:8790）+ 文件监听 + SSE 自动刷新 |
-| `ui/tests/smoke.mjs` | 冒烟测试，22 项，`node tests/smoke.mjs` |
-| `ui/tests/server.mjs` | 预览服务器自检，9 项，`node tests/server.mjs` |
+| `v0.4/index.html` | 页面骨架 + 侧边栏 + 工具栏（只引入 `main.js`） |
+| `v0.4/style.css` | 全部样式 |
+| `v0.4/state.js` | 数据源：节点 / 连线 / 组 / 选中 / 视图 / 撤销栈 |
+| `v0.4/graph.js` | 树与组的结构算法（只读 state，不碰 DOM） |
+| `v0.4/measure.js` | 卡片高度的唯一来源 |
+| `v0.4/layout.js` | 一键整理，纯计算（不 import DOM / state） |
+| `v0.4/render.js` | 视图层：坐标换算、命中检测、卡片/组/连线渲染 |
+| `v0.4/io.js` | 存储（Tauri / localStorage）+ 系统提示 |
+| `v0.4/history.js` | 撤销/重做：差量事务，300 步 / 8MB 上限 |
+| `v0.4/actions.js` | 动作层：一次操作 = 改数据 + 重渲染 + 存盘 |
+| `v0.4/input.js` | 指针与键盘 |
+| `v0.4/main.js` | 装配、侧边栏/工具栏动作、启动 |
+| `v0.4/dev.cmd` | **双击开发预览**：起服务 + 开浏览器，改完自动刷新 |
+| `v0.4/serve.mjs` | 本地静态服务（127.0.0.1:8790）+ 文件监听 + SSE 自动刷新 |
+| `v0.4/tests/smoke.mjs` | 冒烟测试，31 项，`node tests/smoke.mjs` |
+| `v0.4/tests/layout.mjs` | 布局专项，17 项，`node tests/layout.mjs` |
+| `v0.4/tests/server.mjs` | 预览服务器自检，9 项，`node tests/server.mjs` |
 | `desktop/src-tauri/src/main.rs` | Rust：文件读写、开窗口 |
 | `desktop/src-tauri/tauri.conf.json` | 窗口配置；前端指向 `../../ui` |
 | `desktop/src-tauri/icons/` | 图标 |
@@ -38,18 +40,18 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 
 ```powershell
 # 开发预览：双击这个文件，自动起服务 + 打开浏览器；改完自动刷新
-D:\Code\Practice\DSH_project\note-node\ui\dev.cmd
+D:\Code\Practice\DSH_project\note-node\v0.4\dev.cmd
 
 # 也可以手动起（端口 8790）
-cd D:\Code\Practice\DSH_project\note-node\ui
+cd D:\Code\Practice\DSH_project\note-node\v0.4
 node serve.mjs --open
 
 # 冒烟测试（Node 里跑，不需要浏览器）
-cd D:\Code\Practice\DSH_project\note-node\ui
+cd D:\Code\Practice\DSH_project\note-node\v0.4
 node tests/smoke.mjs
 
 # 预览服务器自检（静态服务 + 自动刷新）
-cd D:\Code\Practice\DSH_project\note-node\ui
+cd D:\Code\Practice\DSH_project\note-node\v0.4
 node tests/server.mjs
 
 # 编译并替换 App 里的 exe（不动数据）
@@ -60,27 +62,28 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 ```
 
 > 为什么预览要起服务：源码是 ES module（`import`），浏览器在 `file://` 下会拒绝加载模块脚本。
-> 所以 `ui/index.html` 双击打不开是**正常现象**，开发请用 `dev.cmd`。
+> 所以 `v0.4/index.html` 双击打不开是**正常现象**，开发请用 `dev.cmd`。
 > 打包成 exe 后不受影响（Tauri 用 http 协议喂文件）。
 
 ## 已实现（验收过）
 
 - 画布：右键拖平移、滚轮缩放、左键拖空白框选、左键点空白取消
 - 文本节点：contenteditable，尺寸完全由内容决定，上限 520px
-- 图片节点：等比缩放、Ctrl+V 暂未支持
+- 图片节点：等比缩放
+- 粘贴：Ctrl+V 变成选中节点的子节点。图片 → 图片节点（原图、比例来自图片本身）；文字 → 整段进一个文字节点（多行不拆）；编辑文字时不拦截，交给浏览器
 - 关系：绑定（建组时删组内父子、外部父级收拢到代表节点）、解绑、连父子、断开父子
 - 拖动：普通拖 = 换父级（含防环）；Ctrl+拖 = 自由移动；Ctrl+方向键 = 10px 微调
 - 收起：`z`；右上角 `+N` 角标；收起状态持久化
-- 整理：`R`/`r` 全部、`g r` 选中；叶序 tidy tree，组为整体单元，组内位置不变
-- 撤销/重做：Ctrl+Z / Ctrl+Shift+Z，10 步
-- 存储：笔记库在 exe 同级 `NodeNotesData/`；`canvases/*.json` + 自动保存 600ms
-- 侧边栏：多画布、新建/重命名/删除、打开文件夹
+- 整理：`R` 全部、`g r` 选中的子树（原地重排，不跳位置）；只排可见节点，折叠子树不占位；父节点比子树高时向上溢出也不会压到兄弟；同层同列对齐
+- 撤销/重做：Ctrl+Z / Ctrl+Shift+Z，**差量事务，300 步**（每步只存改动的节点和字段，不存整张画布；上限 8MB 自动挤掉最旧的）
+- 存储：笔记库在 exe 同级 `NodeNotesData/`；**文件名用画布 id**（`c<时间><随机>`），显示名存在 JSON 的 `name` 里，改名不挪文件；自动保存 600ms
+- 侧边栏：多画布、新建/重命名/删除、打开文件夹；列表用 data-id + 事件委托，画布名里有引号也不会坏
+- 连线：贝塞尔曲线，从父节点右侧平着出、子节点左侧平着进
 
 ## 已知问题 / 待办
 
 | 优先级 | 事项 |
 |---|---|
-| 高 | Ctrl+V 粘贴图片（截图直接变子节点） |
 | 高 | 幕布式快捷键补齐（Alt 系、多选操作） |
 | 中 | 整理时组内位置保持，但组的包围盒过大仍会占空间（用 `G` 查看） |
 | 中 | 图片以 base64 存在 JSON 里，大图会让文件变大 |
@@ -89,9 +92,9 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 
 ## 操作备忘
 
-- 键位：Esc 取消 · hjkl/方向键 空间导航 · Enter 编辑 · Tab 建子 · o 建同级 · x 删 · H J K L 挪节点 · = - 缩放图片 · z 收起 · G 组框 · R/r 整理 · g r 整理选中 · gg 回根
-- 数据位置：`App/NodeNotesData/canvases/*.json`（纯文本，可手改）
-- 备份：仓库 `ui/_backup/`
+- 键位：Esc 取消 · hjkl/方向键 空间导航 · Enter 编辑 · Tab 建子 · o 建同级 · x 删 · H J K L 挪节点 · = - 缩放图片 · z 收起 · Ctrl+V 粘贴 · G 组框 · R/r 整理 · g r 整理选中 · gg 回根
+- 数据位置：`App/NodeNotesData/canvases/*.json`（纯文本，可手改；文件名是画布 id，显示名在 JSON 的 `name`）
+- 备份：仓库 `v0.4/_backup/`
 
 ## Git
 
@@ -100,4 +103,4 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 
 ## 下一道门
 
-用户验收当前 exe；通过后做「Ctrl+V 粘贴图片」。
+用户验收当前 exe（重点：整理、撤销、粘贴）；通过后做「分支配色」。

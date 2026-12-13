@@ -1,18 +1,18 @@
-# 依赖
+# deps
 node_modules/
 **/node_modules/
 
-# Rust 构建产物（1.2GB）
+# rust build output (~1.2GB)
 desktop/src-tauri/target/
 desktop/src-tauri/gen/
 
-# 打包出来的程序（可重新编译）
+# packaged app (rebuildable)
 App/
 
-# 备份目录
-ui/_backup/
+# backups
+v0.4/_backup/
 
-# 临时与日志
+# temp & logs
 *.log
 .tmp/
 .DS_Store
