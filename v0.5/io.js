@@ -127,3 +127,47 @@ export async function deleteCanvas(id) {
   localStorage.removeItem(CANVAS_PREFIX + id);
   writeIndex(readIndex().filter(x => x !== id));
 }
+
+// ================= 图片资源 =================
+// Tauri：图片落盘到 assets/，JSON 只存 assets/xxx.png（几百 KB 的 base64 不再进画布文件）。
+// 浏览器：没有文件系统，保持 dataURL。
+
+function assetExt(dataUrl) {
+  const m = /^data:image\/([a-z0-9+.-]+)[;,]/i.exec(String(dataUrl));
+  const map = {
+    jpeg: 'jpg',
+    pjpeg: 'jpg',
+    'svg+xml': 'svg',
+    'x-icon': 'ico',
+    'vnd.microsoft.icon': 'ico',
+  };
+  const raw = ((m && m[1]) || 'png').toLowerCase();
+  return map[raw] || raw || 'png';
+}
+
+export function newAssetName(dataUrl) {
+  return 'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + '.' + assetExt(dataUrl);
+}
+
+/** dataURL → assets/xxx（浏览器里原样返回 dataURL）。 */
+export async function saveAsset(dataUrl) {
+  if (!IS_TAURI) return dataUrl;
+  if (!/^data:/i.test(String(dataUrl))) return dataUrl;
+  const name = newAssetName(dataUrl);
+  try {
+    return await tauriCmd('save_asset', { name: name, data: dataUrl });
+  } catch (e) {
+    return dataUrl;   // 存盘失败就继续用内嵌，不让用户丢图
+  }
+}
+
+/** assets/xxx → dataURL（浏览器里原样返回路径，serve.mjs 会当成静态文件）。 */
+export async function loadAsset(src) {
+  if (!IS_TAURI) return src;
+  if (!/^assets\//.test(String(src))) return src;
+  try {
+    return await tauriCmd('load_asset', { name: String(src).slice('assets/'.length) });
+  } catch (e) {
+    return src;
+  }
+}

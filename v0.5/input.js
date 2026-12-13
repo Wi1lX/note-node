@@ -6,6 +6,7 @@
 import { cards, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
 import { settings } from './settings.js';
+import { saveAsset } from './io.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus,
   selectOnly, selectedCard, startEditing, locateRoot, locateNewest,
@@ -15,7 +16,7 @@ import {
   nudge, scaleSelected, deleteSelected, undo, redo,
   createChild, createSibling, runTidy, runTidySmart,
   addTextNode, addImageNode, childDropPoint,
-  toggleGroup, toggleAllCollapsed, startPickChild, detachChildren,
+  toggleGroup, toggleAllCollapsed, startPickChild, detachChildren, cancelPickChild,
 } from './actions.js';
 
 const stage = document.getElementById('stage');
@@ -100,7 +101,8 @@ export function bindStage() {
 
   stage.addEventListener('pointerdown', function (e) {
     if (e.target.closest('.card')) return;
-    if (state.relMode !== 'idle') return;
+    // 连接模式中点空白 = 放弃这次连接
+    if (state.relMode !== 'idle') { cancelPickChild(); return; }
 
     if (e.button === 0) { startMarquee(e); return; }
     if (e.button === 1 || e.button === 2) {
@@ -197,7 +199,7 @@ export function bindKeys() {
 
     let handled = true;
     switch (e.key) {
-      case 'Escape': clearPrefixes(); selectOnly(null); break;
+      case 'Escape': clearPrefixes(); cancelPickChild(); selectOnly(null); break;
       case 'h': case 'ArrowLeft': spatialGo('left'); break;
       case 'l': case 'ArrowRight': spatialGo('right'); break;
       case 'j': case 'ArrowDown': spatialGo('down'); break;
@@ -274,7 +276,8 @@ async function onPaste(e) {
       try {
         const dataUrl = await readFileAsDataUrl(file);
         const ratio = await probeRatio(dataUrl);
-        const card = addImageNode(parent, dataUrl, ratio, y);
+        const src = await saveAsset(dataUrl);   // Tauri：落盘成 assets/xxx，浏览器：保持 dataURL
+        const card = addImageNode(parent, src, ratio, y);
         selectOnly(card.id);          // 选中新图，方便直接 = / - 调大小
         centerOnCard(card);           // 新建后居中，别让它落在视野边角
         y = card.y + Math.round(380 / ratio) + 40;

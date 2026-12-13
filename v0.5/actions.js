@@ -271,6 +271,7 @@ function onCardClickForRelation(card) {
     state.parentPick = null;
     selectOnly(null);
     state.relMode = 'idle';
+    finishPickChild();
     autoTidy();
     redrawEdges(); scheduleSave(); updateStatus();
   });
@@ -278,9 +279,26 @@ function onCardClickForRelation(card) {
 }
 
 /**
- * f：把下一个选中的节点挂到当前节点下面。
+ * c：把下一个选中的节点挂到当前节点下面。
  * 不管当前节点有没有父级都能用——它只决定"谁当父"，不改自己那一侧。
+ * 5 秒内没选就自动退出，避免忘掉之后误连。
  */
+const PICK_TIMEOUT_MS = 5000;
+let pickTimer = null;
+
+function clearPickTimer() {
+  if (pickTimer) { clearTimeout(pickTimer); pickTimer = null; }
+}
+
+export function cancelPickChild(silent) {
+  clearPickTimer();
+  if (state.relMode !== 'parent') return;
+  state.relMode = 'idle';
+  state.parentPick = null;
+  updateStatus();
+  if (!silent) toast('已退出连接模式');
+}
+
 export function startPickChild() {
   const cur = selectedCard();
   if (!cur) { toast('先选中节点'); return; }
@@ -288,7 +306,14 @@ export function startPickChild() {
   state.parentPick = cur.id;
   selectOnly(cur.id);
   updateStatus();
-  toast('再选一个节点，它成为子节点');
+  toast('再选一个节点，它成为子节点（5 秒内有效，Esc 退出）');
+  clearPickTimer();
+  pickTimer = setTimeout(function () { cancelPickChild(true); }, PICK_TIMEOUT_MS);
+}
+
+/** 连接完成时由 onCardClickForRelation 调用，清掉倒计时。 */
+export function finishPickChild() {
+  clearPickTimer();
 }
 
 /**

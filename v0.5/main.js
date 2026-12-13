@@ -3,7 +3,7 @@
 // 只有这里 import 所有模块；其他文件都只依赖下层。
 // 侧边栏用 data-id + 事件委托，不再拼内联 onclick（画布名里有引号也不会坏）。
 
-import { view, state } from './state.js';
+import { cards, view, state } from './state.js';
 import {
   applyView, locateRoot, updateStatus, selectOnly, startEditing, centerOnCard,
 } from './render.js';
@@ -12,7 +12,7 @@ import {
   bindSelected, unbindSelected, unlinkSelected, deleteSelected, enterMode,
   addImageNode, childDropPoint,
 } from './actions.js';
-import { tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast } from './io.js';
+import { tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast, saveAsset, loadAsset } from './io.js';
 import { clearHistory } from './history.js';
 import { loadSettings, openSettings } from './settings.js';
 import { bindStage, bindKeys, bindPaste } from './input.js';
@@ -63,7 +63,27 @@ async function openCanvas(id) {
     createEmptyCanvas();
   }
   if (data && data.view) { Object.assign(view, data.view); applyView(); }
+  await migrateAssets();
   refreshList(); updateStatus();
+}
+
+/** 把旧画布里内嵌的 base64 图片转存到 assets/，只做一次。 */
+async function migrateAssets() {
+  if (!window.__TAURI__) return;
+  let n = 0;
+  for (const c of cards) {
+    if (c.type !== 'image' || !/^data:/i.test(c.src || '')) continue;
+    const src = await saveAsset(c.src);
+    if (src === c.src) continue;
+    c.src = src;
+    n++;
+    const img = c.el && c.el.querySelector('img');
+    if (img) loadAsset(src).then(function (url) { img.src = url; }).catch(function () {});
+  }
+  if (n) {
+    doSave();
+    toast('已把 ' + n + ' 张内嵌图片转存到 assets/');
+  }
 }
 
 function createEmptyCanvas() {
@@ -135,13 +155,14 @@ function insertImage(input) {
   if (!file) return;
   input.value = '';
   const reader = new FileReader();
-  reader.onload = function () {
+  reader.onload = async function () {
     const dataUrl = reader.result;
     const probe = new Image();
-    probe.onload = function () {
+    probe.onload = async function () {
       const p = defaultParent();
       if (!p) return;
-      const card = addImageNode(p, dataUrl,
+      const src = await saveAsset(dataUrl);   // Tauri：落盘成 assets/xxx
+      const card = addImageNode(p, src,
         probe.naturalWidth / probe.naturalHeight, childDropPoint(p).y);
       selectOnly(card.id);
       centerOnCard(card);

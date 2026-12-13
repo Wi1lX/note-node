@@ -111,11 +111,47 @@ fn delete_canvas(id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn save_asset(name: String, data: Vec<u8>) -> Result<String, String> {
+fn save_asset(name: String, data: String) -> Result<String, String> {
+    use base64::Engine as _;
     let dir = vault_dir()?.join("assets");
     let safe = sanitize(&name);
-    fs::write(dir.join(&safe), data).map_err(|e| e.to_string())?;
+    // 允许直接传 data:image/png;base64,xxxx，也允许只传 base64 本体
+    let b64 = data.splitn(2, ',').nth(1).unwrap_or(&data);
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("图片解码失败: {}", e))?;
+    fs::write(dir.join(&safe), bytes).map_err(|e| e.to_string())?;
     Ok(format!("assets/{}", safe))
+}
+
+/// 按文件名读 assets/ 下的图片，返回 dataURL。前端拿到直接塞给 <img>。
+#[tauri::command]
+fn load_asset(name: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let dir = vault_dir()?.join("assets");
+    let file = std::path::Path::new(&name)
+        .file_name()
+        .ok_or("非法的资源名")?;
+    let bytes = fs::read(dir.join(file)).map_err(|e| e.to_string())?;
+    let ext = std::path::Path::new(&name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "tif" | "tiff" => "image/tiff",
+        "apng" => "image/apng",
+        _ => "image/png",
+    };
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{};base64,{}", mime, b64))
 }
 
 #[tauri::command]
@@ -137,6 +173,7 @@ fn main() {
             save_canvas,
             delete_canvas,
             save_asset,
+            load_asset,
             open_vault
         ])
         .run(tauri::generate_context!())

@@ -7,7 +7,7 @@
 import { cards, links, groups, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
 import { descendantsOf, hiddenSet } from './graph.js';
-import { scheduleSave } from './io.js';
+import { scheduleSave, loadAsset } from './io.js';
 import { withHistory } from './history.js';
 
 const stage = document.getElementById('stage');
@@ -107,6 +107,10 @@ export function renderImage(card) {
 
   const img = document.createElement('img');
   img.src = card.src;
+  // JSON 里存的是 assets/xxx 时，Tauri 下要读文件转成 dataURL；浏览器直接当相对路径用
+  if (/^assets\//.test(card.src || '')) {
+    loadAsset(card.src).then(function (url) { if (url && url !== card.src) img.src = url; }).catch(function () {});
+  }
   img.draggable = false;
   el.appendChild(img);
 
@@ -115,10 +119,13 @@ export function renderImage(card) {
   requestAnimationFrame(redrawEdges);
 }
 
-/** 把数据层的 x/y 刷到屏幕上（一键整理之后用）。 */
+/** 把数据层的 x/y 刷到屏幕上（一键整理之后用）。
+ *  只写真正变了的卡片：500 节点时一次整理通常只有几张动。 */
 export function applyPositions() {
   for (const c of cards) {
     if (!c.el) continue;
+    if (c._px === c.x && c._py === c.y) continue;
+    c._px = c.x; c._py = c.y;
     c.el.style.left = c.x + 'px';
     c.el.style.top = c.y + 'px';
   }
@@ -159,8 +166,21 @@ function anchorPoint(card, side) {
   return { x: card.x + card.w, y: card.y + h / 2 };
 }
 
+// 连线：一帧最多画一次（拖动时 pointermove 很密），path 元素按 key 复用，
+// 只改 d 和颜色，不重建。500 条边从"每帧创建 500 个元素"降到"改 500 个属性"。
+let edgeFrame = 0;
+const edgePaths = new Map();   // 'parent>child' -> <path>
+
 export function redrawEdges() {
-  edges.innerHTML = '';
+  if (edgeFrame) return;
+  edgeFrame = requestAnimationFrame(function () {
+    edgeFrame = 0;
+    drawEdges();
+  });
+}
+
+function drawEdges() {
+  const seen = new Set();
   for (const l of links) {
     const p = cardById(l.parent), c = cardById(l.child);
     if (!p || !c || !p.el || !c.el) continue;
@@ -176,15 +196,29 @@ export function redrawEdges() {
     const d = 'M ' + a.x + ' ' + a.y +
       ' C ' + c1x + ' ' + a.y + ', ' + c2x + ' ' + b.y + ', ' + b.x + ' ' + b.y;
     const hot = selected.has(l.parent) || selected.has(l.child);
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    const key = l.parent + '>' + l.child;
+    let path = edgePaths.get(key);
+    if (!path) {
+      path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('fill', 'none');
+      path.setAttribute('stroke-linejoin', 'round');
+      path.setAttribute('stroke-linecap', 'round');
+      edges.appendChild(path);
+      edgePaths.set(key, path);
+    }
     path.setAttribute('d', d);
-    path.setAttribute('fill', 'none');
-    path.setAttribute('stroke-linejoin', 'round');
-    path.setAttribute('stroke-linecap', 'round');
     path.setAttribute('stroke', hot ? '#7c9cff' : '#4a6b9c');
     path.setAttribute('stroke-width', hot ? '2.6' : '2');
-    edges.appendChild(path);
+    seen.add(key);
   }
+
+  // 已经不存在的连接，把 path 摘掉
+  for (const [key, path] of [...edgePaths]) {
+    if (seen.has(key)) continue;
+    path.remove();
+    edgePaths.delete(key);
+  }
+
   const maxX = Math.max(2400, ...cards.map(function (c) { return c.x + c.w + 400; }));
   const maxY = Math.max(1600, ...cards.map(function (c) { return c.y + cardHeight(c) + 400; }));
   edges.setAttribute('width', maxX);

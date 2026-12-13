@@ -551,5 +551,33 @@ win.dispatch('keydown', { key: 'R' });
 ok(t2.x === t2Before.x && t2.y === t2Before.y, '手动模式只排选中那棵，另一棵不动');
 S0.settings.mode = 'auto';
 
+console.log('\n[28] c 连接模式可以退出');
+state.mode = 'normal'; state.editingId = null;
+selected.clear(); selected.add(state.ROOT_ID);
+win.dispatch('keydown', { key: 'c' });
+ok(state.relMode === 'parent', 'c 进入连接模式');
+win.dispatch('keydown', { key: 'Escape' });
+ok(state.relMode === 'idle' && state.parentPick === null, 'Esc 退出连接模式');
+
+selected.clear(); selected.add(state.ROOT_ID);
+win.dispatch('keydown', { key: 'c' });
+stageEl.dispatch('pointerdown', { button: 0, target: stageEl });
+ok(state.relMode === 'idle', '点空白也能退出连接模式');
+
+console.log('\n[29] 图片资源：命名 + 浏览器降级');
+const ioMod = await import('../io.js');
+ok(ioMod.newAssetName('data:image/png;base64,AA').endsWith('.png'), 'png 文件扩展名');
+ok(ioMod.newAssetName('data:image/jpeg;base64,AA').endsWith('.jpg'), 'jpeg 转成 .jpg');
+ok(ioMod.newAssetName('data:image/svg+xml;base64,AA').endsWith('.svg'), 'svg 扩展名');
+ok(ioMod.newAssetName('data:image/bmp;base64,AA').endsWith('.bmp'), 'bmp 扩展名');
+ok(ioMod.newAssetName('data:image/x-icon;base64,AA').endsWith('.ico'), 'ico 扩展名');
+ok(ioMod.newAssetName('data:image/avif;base64,AA').endsWith('.avif'), 'avif 扩展名');
+const savedDataUrl = await ioMod.saveAsset('data:image/png;base64,AA');
+ok(savedDataUrl === 'data:image/png;base64,AA', '浏览器模式没有文件系统，保持 dataURL');
+const loadedPath = await ioMod.loadAsset('assets/a.png');
+ok(loadedPath === 'assets/a.png', '浏览器模式把路径原样当 URL');
+const assetCard = actions.addImageNode(pasteParent, 'assets/x.png', 2, 0);
+ok(!!assetCard.el, 'assets/ 路径的图片节点能正常渲染');
+
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);
