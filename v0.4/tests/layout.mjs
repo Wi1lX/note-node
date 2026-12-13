@@ -127,5 +127,28 @@ const byId = (cards, id) => cards.find(c => c.id === id);
   ok(!threw, '出现环时不会爆栈');
 }
 
+// ---------------- 8. 两种排版模式 ----------------
+{
+  const root = card(1, { w: 120 });
+  const wide = card(2, { w: 400 });
+  const narrow = card(3, { w: 100 });
+  const wideKid = card(4);
+  const narrowKid = card(5);
+  const links = [link(1, 2), link(1, 3), link(2, 4), link(3, 5)];
+
+  const columns = [root, wide, narrow, wideKid, narrowKid].map(c => ({ ...c }));
+  tidyLayout(columns, links, [], H, null, { mode: 'columns' });
+  const colWideKid = columns.find(c => c.id === 4).x;
+  const colNarrowKid = columns.find(c => c.id === 5).x;
+  ok(colWideKid === colNarrowKid, 'columns：同层同 x（整齐）', { colWideKid, colNarrowKid });
+
+  const compact = [root, wide, narrow, wideKid, narrowKid].map(c => ({ ...c }));
+  tidyLayout(compact, links, [], H, null, { mode: 'compact' });
+  const comWideKid = compact.find(c => c.id === 4).x;
+  const comNarrowKid = compact.find(c => c.id === 5).x;
+  ok(comNarrowKid < comWideKid, 'compact：子节点紧跟各自父节点，窄分支更靠左', { comWideKid, comNarrowKid });
+  ok(overlaps(rects(compact)).length === 0, 'compact：无重叠', overlaps(rects(compact)));
+}
+
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

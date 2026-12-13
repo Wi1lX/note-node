@@ -5,7 +5,7 @@
 
 import { view, state } from './state.js';
 import {
-  applyView, locateRoot, updateStatus, selectOnly, startEditing,
+  applyView, locateRoot, updateStatus, selectOnly, startEditing, centerOnCard,
 } from './render.js';
 import {
   addTextNode, clearAll, restoreFrom, defaultParent,
@@ -14,6 +14,7 @@ import {
 } from './actions.js';
 import { tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast } from './io.js';
 import { clearHistory } from './history.js';
+import { loadSettings, openSettings } from './settings.js';
 import { bindStage, bindKeys, bindPaste } from './input.js';
 
 // ================= 侧边栏 =================
@@ -143,6 +144,7 @@ function insertImage(input) {
       const card = addImageNode(p, dataUrl,
         probe.naturalWidth / probe.naturalHeight, childDropPoint(p).y);
       selectOnly(card.id);
+      centerOnCard(card);
     };
     probe.src = dataUrl;
   };
@@ -151,6 +153,7 @@ function insertImage(input) {
 
 // ================= 启动 =================
 async function boot() {
+  loadSettings();
   bindStage();
   bindKeys();
   bindPaste();
@@ -173,7 +176,7 @@ Object.assign(window, {
   newCanvas, renameCanvas, removeCanvas, openVault,
   addText, pickImage, insertImage,
   bindSelected, unbindSelected, unlinkSelected, enterMode, deleteSelected,
-  locateRoot, openCanvas,
+  locateRoot, openCanvas, openSettings,
 });
 
 boot();

@@ -12,14 +12,28 @@ import { cardHeight } from './measure.js';
 import {
   renderText, renderImage, renderGroupsLayer, positionGroup, applyPositions,
   redrawEdges, refreshVisibility, refreshSelection, updateStatus, selectOnly, selectedCard, startEditing,
-  cardAtPoint, nearestCard,
+  cardAtPoint, nearestCard, setAfterEditHook, centerOnCard, ensureVisible,
 } from './render.js';
 import { scheduleSave, toast } from './io.js';
 import { tidyLayout } from './layout.js';
+import { settings } from './settings.js';
 import {
   withHistory, begin, end,
   undo as histUndo, redo as histRedo, configureHistory,
 } from './history.js';
+
+// ================= 自动整理 =================
+// 全画布重排（不做局部）：局部排容易和旁边没参与的子树压在一起。
+// 不记历史：它总是在调用方的事务里执行，撤销时和那个动作一起回退。
+function layoutNow() {
+  if (!cards.length) return false;
+  const ok = tidyLayout(cards, links, groups, cardHeight, null, { mode: settings.layout });
+  if (!ok) return false;
+  applyPositions();
+  renderGroupsLayer();
+  redrawEdges();
+  return true;
+}
 
 // ================= 新建节点 =================
 export function addTextNode(x, y, text, parent) {
@@ -30,6 +44,10 @@ export function addTextNode(x, y, text, parent) {
     attachDrag(card.el, card);
     if (parent) links.push({ parent: parent.id, child: card.id });
     refreshVisibility(); redrawEdges();
+    if (parent) {
+      card.w = card.el.offsetWidth;   // 立刻量宽度，否则整理会用旧值算位置
+      layoutNow();
+    }
     return card;
   });
 }
@@ -59,7 +77,9 @@ export function addImageNode(parent, dataUrl, ratio, atY) {
     attachResize(card.el, card);
     attachDrag(card.el, card);
     links.push({ parent: p.id, child: card.id });
-    refreshVisibility(); redrawEdges(); scheduleSave();
+    refreshVisibility(); redrawEdges();
+    layoutNow();
+    scheduleSave();
     return card;
   });
 }
@@ -70,7 +90,9 @@ export function createChild() {
   withHistory('新建子节点', function () {
     const n = addTextNode(cur.x + cur.w + 110, cur.y, '', cur);
     selectOnly(n.id);
-    startEditing(n);  });
+    centerOnCard(n);        // 新建后直接居中到它，免得落在视野边角
+    startEditing(n);
+  });
 }
 
 export function createSibling() {
@@ -82,6 +104,7 @@ export function createSibling() {
   withHistory('新建同级节点', function () {
     const n = addTextNode(cur.x, cur.y + cardHeight(cur) + 40, '', p);
     selectOnly(n.id);
+    centerOnCard(n);
     startEditing(n);
   });
 }
@@ -170,6 +193,7 @@ export function reparent(childId, newParentId) {
   if (hasDirectLink(newParentId, childId)) return false;
 
   return withHistory('换父级', function () {
+    const oldLink = childLinkOf(childId);     // 换之前先记住旧父级，之后要单独排它
     for (let i = links.length - 1; i >= 0; i--) if (links[i].child === childId) links.splice(i, 1);
     links.push({ parent: newParentId, child: childId });
 
@@ -182,6 +206,8 @@ export function reparent(childId, newParentId) {
       c.x += dx; c.y += dy;
       if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
     }
+    // 旧父级和新父级各排一次（先旧后新，新父级可能就在旧子树里）
+    layoutNow();
     renderGroupsLayer(); refreshVisibility(); redrawEdges(); scheduleSave();
     return true;
   });
@@ -242,20 +268,58 @@ export function scaleSelected(f) {
 }
 
 export function toggleCollapse() {
-  const c = selectedCard();
-  if (!c) return;
-  if (!descendantsOf(c.id).size) return;
-  withHistory('收起/展开', function () {
-    c.collapsed = !c.collapsed;
+  toggleCollapseOf(selectedCard());
+}
+
+/** 按节点折叠/展开（右键双击、za/zo/zc 都走这里）。 */
+export function setCollapsedOf(card, value) {
+  if (!card) return;
+  if (value && !descendantsOf(card.id).size) return;
+  if (!!card.collapsed === !!value) return;
+  withHistory(value ? '收起' : '展开', function () {
+    card.collapsed = !!value;
     refreshVisibility(); scheduleSave();
   });
+}
+
+export function toggleCollapseOf(card) {
+  if (card) setCollapsedOf(card, !card.collapsed);
+}
+
+/**
+ * za：在「只展开一层」和「全部展开」之间来回切。
+ *   一层：根节点展开，其它父节点全收起（看得见根和它的直接子节点）
+ *   全展：所有父节点都展开
+ * 当前不是"一层"就先去一层（从全收、全展、部分展开都落回一层）；
+ * 已经是一层就全部展开。收起某一棵子树用右键双击那个节点。
+ */
+export function toggleAllCollapsed() {
+  const parents = cards.filter(c => descendantsOf(c.id).size > 0);
+  if (!parents.length) return;
+
+  const root = cardById(state.ROOT_ID);
+  const rootHasKids = !!(root && descendantsOf(root.id).size > 0);
+  const atOneLevel = rootHasKids && !root.collapsed &&
+    parents.every(c => c.id === state.ROOT_ID || c.collapsed);
+
+  if (atOneLevel) {
+    withHistory('全部展开', function () {
+      for (const c of parents) c.collapsed = false;
+      refreshVisibility(); scheduleSave();
+    });
+  } else {
+    withHistory('展开一层', function () {
+      for (const c of parents) c.collapsed = (c.id !== state.ROOT_ID);
+      refreshVisibility(); scheduleSave();
+    });
+  }
 }
 
 // ================= 一键整理 =================
 export function runTidy(scopeId) {
   if (!cards.length) return;
   withHistory('整理', function () {
-    const ok = tidyLayout(cards, links, groups, cardHeight, scopeId);
+    const ok = tidyLayout(cards, links, groups, cardHeight, scopeId, { mode: settings.layout });
     if (!ok) return;
     applyPositions();
     renderGroupsLayer(); redrawEdges(); scheduleSave();
@@ -303,6 +367,21 @@ export function clearAll() {
 
 // ================= 卡片上的指针交互 =================
 export function attachDrag(el, card) {
+  // 右键双击 = 折叠/展开这个节点（右键在节点上本来没有任何功能；
+  // 用双击而不是单击，是为了不和「右键起手拖画布」的习惯打架）
+  let lastRight = 0, rightX = 0, rightY = 0;
+  el.addEventListener('pointerdown', function (e) {
+    if (e.button !== 2) return;
+    const now = Date.now();
+    if (now - lastRight < 400 && Math.abs(e.clientX - rightX) < 6 && Math.abs(e.clientY - rightY) < 6) {
+      e.preventDefault();
+      lastRight = 0;
+      toggleCollapseOf(card);
+      return;
+    }
+    lastRight = now; rightX = e.clientX; rightY = e.clientY;
+  });
+
   el.addEventListener('pointerdown', function (e) {
     if (e.button !== 0) return;
     if (e.target.classList.contains('grip')) return;
@@ -380,6 +459,8 @@ export function attachResize(el, card) {
     function up() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
+      layoutNow();                     // 大小变了，重排全画布
+      ensureVisible(card);             // 别让它被整理挪出视野
       for (const g of groups) positionGroup(g);
       redrawEdges(); scheduleSave();
       end();
@@ -413,3 +494,6 @@ configureHistory({
     refreshVisibility(); redrawEdges(); renderGroupsLayer(); updateStatus();
   },
 });
+
+// 文字编辑提交后自动整理父级子树（render 通过这个钩子回调，避免循环依赖）
+setAfterEditHook(function (card) { layoutNow(); });

@@ -168,7 +168,7 @@ function ok(cond, name, extra) {
 const wait = (ms) => new Promise(r => setTimeout(r, ms));
 
 // ---------------- 跑 ----------------
-const { cards, links, groups, selected, state, cardById } = await import('../state.js');
+const { cards, links, groups, selected, view, state, cardById } = await import('../state.js');
 const { serialize } = await import('../io.js');
 const actions = await import('../actions.js');
 const history = await import('../history.js');
@@ -186,7 +186,7 @@ ok(store.has('node:canvas:' + state.currentCanvas), '启动后已经存过盘', 
 
 const onclickNames = ['newCanvas', 'renameCanvas', 'removeCanvas', 'openVault', 'addText', 'pickImage',
   'insertImage', 'bindSelected', 'unbindSelected', 'unlinkSelected', 'enterMode', 'deleteSelected',
-  'locateRoot', 'openCanvas'];
+  'locateRoot', 'openCanvas', 'openSettings'];
 const missing = onclickNames.filter(n => typeof win[n] !== 'function');
 ok(missing.length === 0, 'index.html 内联 onclick 需要的函数都挂在 window 上', missing);
 
@@ -312,6 +312,163 @@ ok(!!pastedImg, '生成了图片节点');
 ok(pastedImg && pastedImg.ratio === 2, '宽高比来自图片本身', pastedImg && pastedImg.ratio);
 ok(pastedImg && pastedImg.src === fileStub.__dataUrl, '内容原样存为 dataURL');
 ok(pastedImg && links.some(l => l.parent === pasteParent.id && l.child === pastedImg.id), '图片节点挂在选中节点下');
+
+console.log('\n[15] u = 撤销');
+const uCard = actions.addTextNode(100, 1600, 'U', null);
+selected.clear(); selected.add(uCard.id);
+const ux = uCard.x;
+actions.nudge(5, 0);
+win.dispatch('keydown', { key: 'u' });
+ok(cardById(uCard.id).x === ux, '按 u 撤销一次移动', cardById(uCard.id).x - ux);
+
+console.log('\n[16] za = 一层 ↔ 全部展开');
+const rootCard = cardById(state.ROOT_ID);
+const lvl1 = actions.addTextNode(300, 2100, 'L1', rootCard);
+const lvl2 = actions.addTextNode(500, 2100, 'L2', lvl1);
+const otherRoot = actions.addTextNode(200, 2300, 'other', null);
+actions.addTextNode(400, 2300, 'other-kid', otherRoot);
+
+selected.clear();
+win.dispatch('keydown', { key: 'z' });
+win.dispatch('keydown', { key: 'a' });
+ok(rootCard.collapsed === false, '第一次 za：根节点展开');
+ok(lvl1.el.style.display !== 'none' && lvl1.collapsed === true, '直接子节点可见但自身收起');
+ok(lvl2.el.style.display === 'none', '孙节点不可见');
+ok(otherRoot.collapsed === true, '根以外的节点不展开');
+
+win.dispatch('keydown', { key: 'z' });
+win.dispatch('keydown', { key: 'a' });
+ok(lvl1.collapsed === false && lvl2.el.style.display !== 'none', '第二次 za：全部展开');
+ok(otherRoot.collapsed === false, '其它根也展开');
+
+win.dispatch('keydown', { key: 'z' });
+win.dispatch('keydown', { key: 'a' });
+ok(lvl1.collapsed === true && lvl2.el.style.display === 'none', '第三次 za：回到一层');
+
+console.log('\n[17] gb / gB 绑定与解绑');
+const b1 = actions.addTextNode(200, 2000, 'b1', null);
+const b2 = actions.addTextNode(400, 2000, 'b2', null);
+const groupsBefore = groups.length;
+selected.clear(); selected.add(b1.id); selected.add(b2.id);
+win.dispatch('keydown', { key: 'g' });
+win.dispatch('keydown', { key: 'b' });
+ok(groups.length === groupsBefore + 1, 'gb 绑定', groups.length);
+selected.clear(); selected.add(b1.id); selected.add(b2.id);
+win.dispatch('keydown', { key: 'g' });
+win.dispatch('keydown', { key: 'B' });
+ok(groups.length === groupsBefore, 'gB 解绑', groups.length);
+
+console.log('\n[18] Shift+方向 加选');
+selected.clear(); selected.add(state.ROOT_ID);
+win.dispatch('keydown', { key: 'ArrowRight', shiftKey: true });
+ok(selected.size === 2, 'Shift+右 加选一个节点', selected.size);
+
+console.log('\n[19] 右键双击 = 折叠');
+const rp = actions.addTextNode(200, 2200, 'R', null);
+actions.addTextNode(400, 2200, 'r1', rp);
+rp.el.dispatch('pointerdown', { button: 2, clientX: 100, clientY: 100 });
+rp.el.dispatch('pointerdown', { button: 2, clientX: 100, clientY: 100 });
+ok(rp.collapsed === true, '右键双击折叠', rp.collapsed);
+
+console.log('\n[20] 设置');
+const S = await import('../settings.js');
+ok(S.settings.layout === 'columns', '默认排版是对齐列', S.settings.layout);
+S.settings.showGroups = true; S.applySettings();
+ok(document.body.classList.contains('show-groups'), '显示组框开关生效');
+S.settings.showGroups = false; S.applySettings();
+ok(!document.body.classList.contains('show-groups'), '关掉后移除组框');
+
+console.log('\n[21] 视野：gg 居中 / G 最新 / 选中自动可见');
+const R = await import('../render.js');
+const stageEl = document.getElementById('stage');
+selected.clear();
+R.locateRoot();
+const st = stageEl.getBoundingClientRect();
+const qRoot = R.screenRectOf(cardById(state.ROOT_ID));
+ok(Math.abs((qRoot.left + qRoot.right) / 2 - st.width / 2) < 1.5, 'gg 水平居中',
+  { center: (qRoot.left + qRoot.right) / 2, want: st.width / 2 });
+ok(Math.abs((qRoot.top + qRoot.bottom) / 2 - st.height / 2) < 1.5, 'gg 垂直居中',
+  { center: (qRoot.top + qRoot.bottom) / 2, want: st.height / 2 });
+
+const posBefore = { x: view.x, y: view.y };
+R.ensureVisible(cardById(state.ROOT_ID));
+ok(view.x === posBefore.x && view.y === posBefore.y, '已在视野内就不动');
+
+const farCard = actions.addTextNode(6000, 5000, 'far', null);
+R.ensureVisible(farCard);
+const qFar = R.screenRectOf(farCard);
+ok(qFar.right <= st.right - 20 && qFar.bottom <= st.bottom - 20 && qFar.left >= st.left,
+  '远节点被最小位移挪进视野', { qFar, st: { l: st.left, r: st.right, b: st.bottom } });
+
+R.locateNewest();
+const newest = cards.reduce((a, b) => (b.id > a.id ? b : a));
+const qNew = R.screenRectOf(newest);
+ok(Math.abs((qNew.left + qNew.right) / 2 - st.width / 2) < 1.5, 'G 跳到最新节点并居中');
+
+console.log('\n[22] 自动整理不额外占用撤销步数');
+// A. 新建：一次撤销要同时撤掉节点和自动整理造成的位移
+const preNew = new Map(cards.map(c => [c.id, { x: c.x, y: c.y }]));
+const autoNew = actions.addTextNode(120, 6000, 'AUTO', cardById(state.ROOT_ID));
+ok(cards.length === preNew.size + 1, '新建了一个节点');
+actions.undo();
+ok(cards.length === preNew.size && !cardById(autoNew.id), '一次撤销撤掉新建');
+ok(cards.every(c => {
+  const p = preNew.get(c.id);
+  return p && c.x === p.x && c.y === p.y;
+}), '自动整理产生的位移一并回退');
+
+// B. 换父级：一次撤销恢复旧父级 + 位置
+const rpParent = actions.addTextNode(200, 4200, 'RP', null);
+const rpKid = actions.addTextNode(400, 4200, 'RK', rpParent);
+const rpTarget = actions.addTextNode(200, 4500, 'RT', null);
+actions.addTextNode(400, 4500, 'RT2', rpTarget);
+const preReparent = new Map(cards.map(c => [c.id, { x: c.x, y: c.y }]));
+actions.reparent(rpKid.id, rpTarget.id);
+ok(!links.some(l => l.child === rpKid.id && l.parent === rpParent.id), '换父级生效');
+actions.undo();
+ok(links.some(l => l.child === rpKid.id && l.parent === rpParent.id), '一次撤销恢复旧父级');
+ok(cards.every(c => {
+  const p = preReparent.get(c.id);
+  return p && c.x === p.x && c.y === p.y;
+}), '换父级的整理位移也一起回退');
+
+// C. 图片缩放：一次撤销恢复宽度和位置
+const imgParent = actions.addTextNode(200, 4800, 'IP', null);
+const imgCard = actions.addImageNode(imgParent, 'data:image/png;base64,AA', 2, null);
+const preResize = { w: imgCard.w, x: imgCard.x, y: imgCard.y };
+const grip = imgCard.el.querySelector('.grip');
+grip.dispatch('pointerdown', { clientX: 0, clientY: 0 });
+win.dispatch('pointermove', { clientX: 120, clientY: 0 });
+win.dispatch('pointerup', { clientX: 120, clientY: 0 });
+ok(imgCard.w !== preResize.w, '缩放生效');
+actions.undo();
+ok(imgCard.w === preResize.w, '一次撤销恢复宽度', imgCard.w);
+
+// D. 文字编辑：一次撤销恢复文字和整理位移
+const txtParent = actions.addTextNode(200, 5200, 'TP', null);
+const txtCard = actions.addTextNode(400, 5200, '短', txtParent);
+const preTextX = txtCard.x;
+txtCard.x = 9000; txtCard.y = 9000;      // 手动打散，制造"需要整理"的状态
+R.startEditing(txtCard);
+txtCard.body.textContent = '变长了很多的文字';
+txtCard.body.dispatch('blur');
+ok(txtCard.text === '变长了很多的文字', '编辑提交');
+ok(txtCard.x !== 9000, '编辑后自动整理归位');
+actions.undo();
+ok(txtCard.text === '短', '一次撤销恢复文字');
+ok(txtCard.x === 9000 && txtCard.y === 9000, '编辑期间的位置变化一并回退', { x: txtCard.x, y: txtCard.y });
+
+console.log('\n[23] 整理是全画布 + 新建后视图居中');
+const farRoot = actions.addTextNode(9000, 9000, 'far-root', null);
+ok(farRoot.x === 9000, '刚建的独立根还在原地');
+selected.clear(); selected.add(state.ROOT_ID);
+if (state.mode === 'edit') state.mode = 'normal';
+actions.createChild();
+const madeKid = R.selectedCard();
+ok(farRoot.x !== 9000, '在别的子树里新建，画布其它部分也被重排（全局整理）', farRoot.x);
+const qk = R.screenRectOf(madeKid);
+ok(Math.abs((qk.left + qk.right) / 2 - st.width / 2) < 1.5,
+  '新建后视图居中到新节点', { center: (qk.left + qk.right) / 2, want: st.width / 2 });
 
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

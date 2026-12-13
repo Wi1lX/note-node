@@ -54,9 +54,13 @@ export function hiddenIds(cards, links) {
  * @param {Array} groups  { id, members }
  * @param {(card) => number} measure  卡片高度
  * @param {number|null} scopeRootId   只整理这个节点的子树；null = 全部
+ * @param {{mode?: 'columns'|'compact'}} [opts]
+ *        columns（默认）：同层同 x，列宽取该层最宽 —— 整齐，但宽节点会把整层推远
+ *        compact：子节点紧跟父节点右侧 —— 紧凑，但列会参差
  * @returns {boolean} 是否真的进行了布局
  */
-export function tidyLayout(cards, links, groups, measure, scopeRootId) {
+export function tidyLayout(cards, links, groups, measure, scopeRootId, opts) {
+  const mode = (opts && opts.mode) === 'compact' ? 'compact' : 'columns';
   if (!cards.length) return false;
 
   const hidden = hiddenIds(cards, links);
@@ -105,18 +109,20 @@ export function tidyLayout(cards, links, groups, measure, scopeRootId) {
   }
   if (!roots.length) return false;
 
-  // ---------- 4. 深度列：同层同 x ----------
+  // ---------- 4. 深度列（仅 columns 模式需要） ----------
   const maxW = [];
   function scan(u, level) {
     maxW[level] = Math.max(maxW[level] || 0, u.w);
     for (const c of u.children) scan(c, level + 1);
   }
-  for (const r of roots) scan(r, 0);
   const colX = [];
-  let cursorX = baseX;
-  for (let i = 0; i < maxW.length; i++) {
-    colX[i] = cursorX;
-    cursorX += maxW[i] + GAP_X;
+  if (mode === 'columns') {
+    for (const r of roots) scan(r, 0);
+    let cursorX = baseX;
+    for (let i = 0; i < maxW.length; i++) {
+      colX[i] = cursorX;
+      cursorX += maxW[i] + GAP_X;
+    }
   }
 
   // ---------- 5. 竖向测量（相对坐标，允许父节点负偏移） ----------
@@ -154,20 +160,21 @@ export function tidyLayout(cards, links, groups, measure, scopeRootId) {
   // ---------- 6. 落位 ----------
   const oldPos = new Map(cards.map(c => [c.id, { x: c.x, y: c.y }]));
 
-  function place(u, top, level) {
+  function place(u, top, left, level) {
     const unitTop = top + (u._top - u._min);
-    const dx = colX[level] - u.x0;
+    const x = (mode === 'compact') ? left : colX[level];
+    const dx = x - u.x0;
     const dy = unitTop - u.y0;
     for (const m of u.members) { m.x += dx; m.y += dy; }
     for (const c of u.children) {
-      place(c, top + (c._bandY - u._min), level + 1);
+      place(c, top + (c._bandY - u._min), x + u.w + GAP_X, level + 1);
     }
   }
 
   let cursorY = baseY;
   for (const r of roots) {
     measureUnit(r);
-    place(r, cursorY, 0);
+    place(r, cursorY, baseX, 0);
     cursorY += r._h + GAP_Y * 2;
   }
 

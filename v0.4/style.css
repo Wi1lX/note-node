@@ -80,3 +80,19 @@ body.show-groups .group { display:block; }
   max-width:70vw; }
 #zoom { position:fixed; right:12px; bottom:12px; font-size:12px; color:#c3cde2;
   background:#1a1f2ad9; border:1px solid #2b3344; border-radius:8px; padding:5px 10px; }
+
+/* 设置页 */
+.settings-layer { position:fixed; inset:0; background:#0009; z-index:200;
+  display:flex; align-items:center; justify-content:center; }
+.settings-panel { width:460px; max-width:calc(100vw - 40px); background:#151a23;
+  border:1px solid #2b3344; border-radius:12px; padding:18px 20px;
+  box-shadow:0 20px 50px #0009; }
+.settings-title { font-size:15px; color:#e8ecf4; margin-bottom:14px; }
+.settings-row { display:flex; gap:8px; align-items:flex-start; font-size:13px;
+  color:#c3cde2; padding:6px 0; cursor:pointer; line-height:1.5; }
+.settings-row input { margin-top:3px; accent-color:#7c9cff; }
+.settings-block { margin-top:12px; padding-top:12px; border-top:1px solid #232a38; }
+.settings-label { font-size:12px; color:#7a8fb5; margin-bottom:4px; }
+.settings-hint { margin-top:14px; font-size:11px; color:#5f6b85; }
+body.settings-open #stage { pointer-events:none; }
+

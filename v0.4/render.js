@@ -224,6 +224,11 @@ export function selectedCard() {
 }
 
 // ---------- 编辑 ----------
+// actions 在启动时注入：文字提交后顺手整理父级子树。
+// 用钩子而不是 import actions，避免 render → actions 的循环依赖。
+let afterEditHook = null;
+export function setAfterEditHook(fn) { afterEditHook = fn; }
+
 export function startEditing(card) {
   if (!card || !card.body || state.mode === 'edit') return;
   state.editingId = card.id;
@@ -244,6 +249,7 @@ export function startEditing(card) {
       withHistory('编辑文字', function () {
         card.text = text;
         card.w = card.el.offsetWidth;   // 文字改了宽度也会变，一起记进这一步
+        if (afterEditHook) afterEditHook(card);   // 让 actions 顺手整理一下父级子树
       });
     }
     state.editingId = null; state.mode = 'normal';
@@ -251,7 +257,9 @@ export function startEditing(card) {
     card.body.contentEditable = 'false';
     if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
     card.w = card.el.offsetWidth;
-    refreshVisibility(); redrawEdges(); scheduleSave();
+    refreshVisibility(); redrawEdges();
+    ensureVisible(card);      // 整理可能把它挪走，拉回视野（已在视野内则不动）
+    scheduleSave();
   }
   card.body.addEventListener('blur', finish, { once: true });
   card.body.addEventListener('keydown', function (e) {
@@ -262,13 +270,50 @@ export function startEditing(card) {
 }
 
 // ---------- 视图定位 ----------
-export function locateRoot() {
-  const r = cardById(state.ROOT_ID);
-  if (!r || !r.el) return;
-  view.k = 1;
-  view.x = window.innerWidth / 2 - (r.x + r.w / 2);
-  view.y = Math.max(60, window.innerHeight / 2 - (r.y + cardHeight(r) / 2));
+// 居中要以 #stage 为坐标系，不是 window：
+// stage 左边让出了 228px 侧边栏，用 window.innerWidth/2 会偏右。
+export function centerOnCard(card) {
+  if (!card || !card.el) return false;
+  const r = stage.getBoundingClientRect();
+  const k = view.k;
+  view.x = r.width / 2 - (card.x + card.w / 2) * k;
+  view.y = r.height / 2 - (card.y + cardHeight(card) / 2) * k;
   applyView();
+  return true;
+}
+
+export function locateRoot() {
+  return centerOnCard(cardById(state.ROOT_ID));
+}
+
+/** 跳到最新的节点（id 最大的那个）并居中。 */
+export function locateNewest() {
+  let newest = null;
+  for (const c of cards) {
+    if (!newest || c.id > newest.id) newest = c;
+  }
+  return centerOnCard(newest);
+}
+
+/**
+ * 让节点完整出现在可视区里；已经在里面就一动不动。
+ * 只做最小位移（碰到哪边补哪边），不居中。
+ */
+export function ensureVisible(card, pad) {
+  if (!card || !card.el) return false;
+  const p = pad == null ? 24 : pad;
+  const r = stage.getBoundingClientRect();
+  const q = screenRectOf(card);
+  let dx = 0, dy = 0;
+  if (q.left < r.left + p) dx = (r.left + p) - q.left;
+  else if (q.right > r.right - p) dx = (r.right - p) - q.right;
+  if (q.top < r.top + p) dy = (r.top + p) - q.top;
+  else if (q.bottom > r.bottom - p) dy = (r.bottom - p) - q.bottom;
+  if (!dx && !dy) return false;
+  view.x += dx;
+  view.y += dy;
+  applyView();
+  return true;
 }
 
 export function fitAll() {

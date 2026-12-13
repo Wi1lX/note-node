@@ -7,24 +7,32 @@ import { cards, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus,
-  selectOnly, selectedCard, startEditing, fitAll, locateRoot,
+  selectOnly, selectedCard, startEditing, fitAll, locateRoot, locateNewest,
+  ensureVisible, centerOnCard,
 } from './render.js';
 import {
   nudge, scaleSelected, deleteSelected, undo, redo,
-  createChild, createSibling, toggleCollapse, runTidy,
+  createChild, createSibling, runTidy,
   addTextNode, addImageNode, childDropPoint,
+  bindSelected, unbindSelected, toggleAllCollapsed,
 } from './actions.js';
 
 const stage = document.getElementById('stage');
 
 // ================= 导航 =================
-export function spatialGo(dir) {
-  const cur = selectedCard();
-  if (!cur) { selectOnly(state.ROOT_ID); return; }
-  const ox = cur.x + cur.w / 2, oy = cur.y + cardHeight(cur) / 2;
+// cursorId = “光标”：最后一次用方向键落到的节点。
+// Shift+方向键加选时从光标出发，这样连按会一路延伸，不会在两点间来回跳。
+let cursorId = null;
+
+export function spatialGo(dir, additive) {
+  const anchor = additive
+    ? (cardById(cursorId) || selectedCard())
+    : selectedCard();
+  if (!anchor) { selectOnly(state.ROOT_ID); cursorId = state.ROOT_ID; return; }
+  const ox = anchor.x + anchor.w / 2, oy = anchor.y + cardHeight(anchor) / 2;
   let best = null, bestScore = Infinity;
   for (const c of cards) {
-    if (c.id === cur.id) continue;
+    if (c.id === anchor.id) continue;
     const dx = (c.x + c.w / 2) - ox, dy = (c.y + cardHeight(c) / 2) - oy;
     let main, off;
     if (dir === 'left') { if (dx > -12) continue; main = -dx; off = Math.abs(dy); }
@@ -34,7 +42,15 @@ export function spatialGo(dir) {
     const score = main + off * 2.5;
     if (score < bestScore) { bestScore = score; best = c; }
   }
-  if (best) selectOnly(best.id);
+  if (!best) return;
+  cursorId = best.id;
+  if (additive) {
+    selected.add(best.id);
+    refreshSelection(); updateStatus();
+  } else {
+    selectOnly(best.id);
+  }
+  ensureVisible(best);   // 选中了但不在视野里 → 最小位移挪进来
 }
 
 // ================= 框选 =================
@@ -114,11 +130,21 @@ export function bindStage() {
 }
 
 // ================= 键盘 =================
-let gPending = 0, gPendingKey = null;
+// vim 风格：g / z 是前缀键。
+//   g g 回根 · g r 整理选中 · g b 绑定 · g B 解绑
+//   z a 折叠 · z o 展开 · z c 收起（z 单独按 350ms 后 = z a）
+let gKey = null, gAt = 0;
+let zTimer = null;
+
+function clearPrefixes() {
+  gKey = null; gAt = 0;
+  if (zTimer) { clearTimeout(zTimer); zTimer = null; }
+}
 
 export function bindKeys() {
   window.addEventListener('keydown', function (e) {
     if (state.mode === 'edit') return;
+    if (document.body.classList.contains('settings-open')) return;
     const tag = e.target && e.target.tagName;
     if (tag === 'INPUT') return;
 
@@ -138,14 +164,38 @@ export function bindKeys() {
     }
     if (mod) return;
 
+    // ---- z 前缀：za = 全部折叠/展开切换 ----
+    if (zTimer && e.key === 'a') {
+      e.preventDefault();
+      clearTimeout(zTimer); zTimer = null;
+      toggleAllCollapsed();
+      return;
+    }
+
+    // ---- g 前缀 ----
+    if (gKey === 'g' && Date.now() - gAt < 600) {
+      if (e.key === 'g') { e.preventDefault(); clearPrefixes(); locateRoot(); return; }
+      if (e.key === 'r') { e.preventDefault(); clearPrefixes(); const cur = selectedCard(); runTidy(cur ? cur.id : null); return; }
+      if (e.key === 'b') { e.preventDefault(); clearPrefixes(); bindSelected(); return; }
+      if (e.key === 'B') { e.preventDefault(); clearPrefixes(); unbindSelected(); return; }
+    }
+
+    // ---- Shift+方向：从光标出发加选 ----
+    const arrowDir = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down' };
+    if (e.shiftKey && arrowDir[e.key]) {
+      e.preventDefault();
+      spatialGo(arrowDir[e.key], true);
+      return;
+    }
+
     let handled = true;
     switch (e.key) {
-      case 'Escape': selectOnly(null); break;
+      case 'Escape': clearPrefixes(); selectOnly(null); break;
       case 'h': case 'ArrowLeft': spatialGo('left'); break;
       case 'l': case 'ArrowRight': spatialGo('right'); break;
       case 'j': case 'ArrowDown': spatialGo('down'); break;
       case 'k': case 'ArrowUp': spatialGo('up'); break;
-      case 'Enter': startEditing(selectedCard()); break;
+      case 'Enter': case 'i': startEditing(selectedCard()); break;
       case 'o': createSibling(); break;
       case 'Tab': createChild(); break;
       case 'x': case 'Delete': deleteSelected(); break;
@@ -155,26 +205,16 @@ export function bindKeys() {
       case 'L': nudge(10, 0); break;
       case '=': case '+': scaleSelected(1.1); break;
       case '-': case '_': scaleSelected(1 / 1.1); break;
-      case 'z': toggleCollapse(); break;
-      case 'G': document.body.classList.toggle('show-groups'); break;
+      case 'u': undo(); break;
+      case 'z': {
+        if (zTimer) { clearTimeout(zTimer); zTimer = null; toggleAllCollapsed(); }
+        else { zTimer = setTimeout(function () { zTimer = null; toggleAllCollapsed(); }, 350); }
+        break;
+      }
+      case 'G': locateNewest(); break;
       case 'R': runTidy(null); break;
       case 'f': fitAll(); break;
-      case 'g': {
-        const now = Date.now();
-        if (now - gPending < 600) { locateRoot(); gPending = 0; gPendingKey = null; }
-        else { gPending = now; gPendingKey = 'g'; }
-        break;
-      }
-      case 'r': {
-        if (gPendingKey === 'g') {
-          const cur = selectedCard();
-          runTidy(cur ? cur.id : null);
-          gPendingKey = null; gPending = 0;
-        } else {
-          runTidy(null);
-        }
-        break;
-      }
+      case 'g': gKey = 'g'; gAt = Date.now(); break;
       default: handled = false;
     }
     if (handled) e.preventDefault();
@@ -228,6 +268,7 @@ async function onPaste(e) {
         const ratio = await probeRatio(dataUrl);
         const card = addImageNode(parent, dataUrl, ratio, y);
         selectOnly(card.id);          // 选中新图，方便直接 = / - 调大小
+        centerOnCard(card);           // 新建后居中，别让它落在视野边角
         y = card.y + Math.round(380 / ratio) + 40;
       } catch (err) { /* 单张失败不影响其他 */ }
     }
@@ -237,6 +278,7 @@ async function onPaste(e) {
   const at = childDropPoint(parent);
   const card = addTextNode(at.x, at.y, text, parent);
   selectOnly(card.id);
+  centerOnCard(card);
 }
 
 export function bindPaste() {
