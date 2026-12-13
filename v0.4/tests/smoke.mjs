@@ -234,14 +234,17 @@ selected.clear(); selected.add(state.ROOT_ID); selected.add(child.id);
 actions.bindSelected();
 ok(groups.length === 1, '产生了 1 个绑定组', groups.length);
 
-console.log('\n[8] Ctrl+拖 = 自由移动（走真实指针事件）');
+console.log('\n[8] 手动模式下拖动 = 自由移动（走真实指针事件）');
+const S0 = await import('../settings.js');
+S0.settings.mode = 'manual';
 const dragCard = cardById(state.ROOT_ID);
 const x0 = dragCard.x, y0 = dragCard.y;
-dragCard.el.dispatch('pointerdown', { button: 0, ctrlKey: true, shiftKey: false, clientX: 400, clientY: 300, target: dragCard.el });
+dragCard.el.dispatch('pointerdown', { button: 0, ctrlKey: false, shiftKey: false, clientX: 400, clientY: 300, target: dragCard.el });
 win.dispatch('pointermove', { clientX: 430, clientY: 340 });
 ok(dragCard.x === x0 + 30 && dragCard.y === y0 + 40, '拖动位移与鼠标一致', { dx: dragCard.x - x0, dy: dragCard.y - y0 });
 win.dispatch('pointerup', { clientX: 430, clientY: 340 });
 ok(selected.has(dragCard.id), '拖动后节点仍是选中态');
+S0.settings.mode = 'auto';
 
 console.log('\n[9] 连续 30 次移动 → 全部撤销');
 const deep = cardById(state.ROOT_ID);
@@ -355,8 +358,8 @@ win.dispatch('keydown', { key: 'b' });
 ok(groups.length === groupsBefore + 1, 'gb 绑定', groups.length);
 selected.clear(); selected.add(b1.id); selected.add(b2.id);
 win.dispatch('keydown', { key: 'g' });
-win.dispatch('keydown', { key: 'B' });
-ok(groups.length === groupsBefore, 'gB 解绑', groups.length);
+win.dispatch('keydown', { key: 'b' });
+ok(groups.length === groupsBefore, '再按 gb 解绑（同一个键来回切）', groups.length);
 
 console.log('\n[18] Shift+方向 加选');
 selected.clear(); selected.add(state.ROOT_ID);
@@ -469,6 +472,63 @@ ok(farRoot.x !== 9000, '在别的子树里新建，画布其它部分也被重�
 const qk = R.screenRectOf(madeKid);
 ok(Math.abs((qk.left + qk.right) / 2 - st.width / 2) < 1.5,
   '新建后视图居中到新节点', { center: (qk.left + qk.right) / 2, want: st.width / 2 });
+
+console.log('\n[24] 单父约束 + 连父子防环');
+const mpP = actions.addTextNode(200, 7000, 'MP', null);
+const mpC = actions.addTextNode(400, 7000, 'MC', cardById(state.ROOT_ID));
+actions.enterMode('parent');
+mpP.el.dispatch('pointerdown', { button: 0, target: mpP.el });
+mpC.el.dispatch('pointerdown', { button: 0, target: mpC.el });
+const parentsOfC = links.filter(l => l.child === mpC.id);
+ok(parentsOfC.length === 1 && parentsOfC[0].parent === mpP.id, '连父子后只有一个父级', parentsOfC);
+actions.enterMode('parent');
+mpC.el.dispatch('pointerdown', { button: 0, target: mpC.el });
+mpP.el.dispatch('pointerdown', { button: 0, target: mpP.el });
+ok(!links.some(l => l.parent === mpC.id && l.child === mpP.id), '反向连成环被拒绝');
+
+console.log('\n[25] 同一节点编辑两次，Tab 只插一次');
+state.mode = 'normal'; state.editingId = null;   // 前面的用例可能停在编辑态
+let tabCalls = 0;
+const origExec = document.execCommand;
+document.execCommand = function () { tabCalls++; return true; };
+const tabCard = actions.addTextNode(200, 7400, 'TAB', null);
+R.startEditing(tabCard);
+tabCard.body.dispatch('keydown', { key: 'Tab' });
+tabCard.body.dispatch('blur');
+R.startEditing(tabCard);
+tabCard.body.dispatch('keydown', { key: 'Tab' });
+tabCard.body.dispatch('blur');
+document.execCommand = origExec;
+ok(tabCalls === 2, '两次编辑各只插一次（监听不累积）', tabCalls);
+
+console.log('\n[26] gf 父子开关 + R 不跳视野');
+state.mode = 'normal'; state.editingId = null;
+const gParent = actions.addTextNode(200, 8000, 'GP', null);
+const gChild = actions.addTextNode(400, 8000, 'GC', gParent);
+selected.clear(); selected.add(gChild.id);
+win.dispatch('keydown', { key: 'g' });
+win.dispatch('keydown', { key: 'f' });
+ok(!links.some(l => l.child === gChild.id), 'gf：有父级时解除父子');
+
+selected.clear(); selected.add(gParent.id);
+win.dispatch('keydown', { key: 'g' });
+win.dispatch('keydown', { key: 'f' });
+ok(state.parentPick === gParent.id && state.relMode === 'parent', 'gf：无父级时进入选子状态', state.parentPick);
+gChild.el.dispatch('pointerdown', { button: 0, target: gChild.el });
+ok(links.some(l => l.child === gChild.id && l.parent === gParent.id), '再点一个节点成为子节点');
+
+selected.clear(); selected.add(gParent.id);
+const anchorBefore = R.screenRectOf(gParent);
+win.dispatch('keydown', { key: 'R' });
+const anchorAfter = R.screenRectOf(gParent);
+ok(Math.abs(anchorBefore.left - anchorAfter.left) < 1.5 && Math.abs(anchorBefore.top - anchorAfter.top) < 1.5,
+  'R 整理后锚点还在原来的屏幕位置', { before: anchorBefore, after: anchorAfter });
+
+let ctrlRPrevented = false;
+gChild.x = 9000;
+win.dispatch('keydown', { key: 'r', ctrlKey: true, preventDefault: function () { ctrlRPrevented = true; } });
+ok(ctrlRPrevented, 'Ctrl+R 被拦截（不会刷新页面）');
+ok(gChild.x !== 9000, 'Ctrl+R 触发的是整理');
 
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

@@ -1,0 +1,182 @@
+// 装配层：把各层接起来，提供工具栏/侧边栏动作，最后启动。
+//
+// 只有这里 import 所有模块；其他文件都只依赖下层。
+// 侧边栏用 data-id + 事件委托，不再拼内联 onclick（画布名里有引号也不会坏）。
+
+import { view, state } from './state.js';
+import {
+  applyView, locateRoot, updateStatus, selectOnly, startEditing, centerOnCard,
+} from './render.js';
+import {
+  addTextNode, clearAll, restoreFrom, defaultParent,
+  bindSelected, unbindSelected, unlinkSelected, deleteSelected, enterMode,
+  addImageNode, childDropPoint,
+} from './actions.js';
+import { tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast } from './io.js';
+import { clearHistory } from './history.js';
+import { loadSettings, openSettings } from './settings.js';
+import { bindStage, bindKeys, bindPaste } from './input.js';
+
+// ================= 侧边栏 =================
+let entries = [];          // [{ id, name }]
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"]/g, function (c) {
+    return ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c];
+  });
+}
+
+async function refreshList() {
+  entries = (await listCanvases()) || [];
+  if (!entries.length) {
+    state.currentCanvas = newCanvasId();
+    state.currentName = '笔记 1';
+    createEmptyCanvas();
+    await doSave();
+    entries = (await listCanvases()) || [];
+  }
+  const box = document.getElementById('canvasList');
+  if (!box) return;
+  box.innerHTML = entries.map(function (e) {
+    const on = e.id === state.currentCanvas ? ' on' : '';
+    return '<div class="item' + on + '" data-id="' + escapeHtml(e.id) + '">' +
+      '<span class="dot"></span>' + escapeHtml(e.name || e.id) + '</div>';
+  }).join('');
+  box.onclick = function (ev) {
+    const item = ev.target && ev.target.closest ? ev.target.closest('.item') : null;
+    if (item && item.dataset.id) openCanvas(item.dataset.id);
+  };
+}
+
+async function openCanvas(id) {
+  if (!id) return;
+  if (state.currentCanvas && state.currentCanvas !== id) doSave();
+  state.currentCanvas = id;
+  localStorage.setItem('node:last', id);
+  clearHistory();               // 换画布后不能拿上一张的撤销记录来用
+  const data = await loadCanvas(id);
+  if (data) {
+    state.currentName = data.name || id;
+    restoreFrom(JSON.stringify(data));
+  } else {
+    state.currentName = id;
+    createEmptyCanvas();
+  }
+  if (data && data.view) { Object.assign(view, data.view); applyView(); }
+  refreshList(); updateStatus();
+}
+
+function createEmptyCanvas() {
+  clearHistory();
+  state.suppressHistory = true;
+  clearAll();
+  state.seq = 0;
+  view.x = 0; view.y = 0; view.k = 1;
+  const root = addTextNode(340, 120, '根节点\n\n双击改名。新建的节点默认挂在根节点下面。', null);
+  state.ROOT_ID = root.id;
+  applyView(); locateRoot();
+  state.suppressHistory = false;
+  setTimeout(function () { view.x = 0; view.y = 0; view.k = 1; locateRoot(); }, 0);
+}
+
+async function newCanvas() {
+  doSave();
+  let i = entries.length + 1, name = '笔记 ' + i;
+  while (entries.some(function (e) { return e.name === name; })) { i++; name = '笔记 ' + i; }
+  state.currentCanvas = newCanvasId();
+  state.currentName = name;
+  createEmptyCanvas();
+  await doSave();
+  await refreshList();
+}
+
+async function renameCanvas() {
+  if (!state.currentCanvas) return;
+  const next = prompt('新名字：', state.currentName || state.currentCanvas);
+  if (!next || next === state.currentName) return;
+  state.currentName = next;      // 只改元数据，不动文件
+  doSave();
+  refreshList();
+}
+
+async function removeCanvas() {
+  if (!state.currentCanvas) return;
+  const label = state.currentName || state.currentCanvas;
+  if (!confirm('删除「' + label + '」？')) return;
+  const id = state.currentCanvas;
+  state.currentCanvas = null;
+  state.currentName = '';
+  await deleteCanvas(id);
+  await refreshList();
+  if (!state.currentCanvas) {
+    const list = await listCanvases();
+    if (list.length) await openCanvas(list[0].id);
+  }
+}
+
+async function openVault() {
+  if (window.__TAURI__) await tauriCmd('open_vault');
+  else toast('浏览器模式下没有文件夹');
+}
+
+// ================= 工具栏 =================
+function addText() {
+  const p = defaultParent();
+  if (!p) return;
+  const n = addTextNode(p.x + p.w + 110, p.y, '', p);
+  selectOnly(n.id);
+  startEditing(n);
+}
+
+function pickImage() { document.getElementById('file').click(); }
+
+function insertImage(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  input.value = '';
+  const reader = new FileReader();
+  reader.onload = function () {
+    const dataUrl = reader.result;
+    const probe = new Image();
+    probe.onload = function () {
+      const p = defaultParent();
+      if (!p) return;
+      const card = addImageNode(p, dataUrl,
+        probe.naturalWidth / probe.naturalHeight, childDropPoint(p).y);
+      selectOnly(card.id);
+      centerOnCard(card);
+    };
+    probe.src = dataUrl;
+  };
+  reader.readAsDataURL(file);
+}
+
+// ================= 启动 =================
+async function boot() {
+  loadSettings();
+  bindStage();
+  bindKeys();
+  bindPaste();
+  applyView();
+  try {
+    const vp = await tauriCmd('vault_path');
+    const el = document.getElementById('vaultPath');
+    if (vp && el) el.textContent = vp;
+  } catch (e) {}
+  await refreshList();
+  const last = localStorage.getItem('node:last');
+  const found = entries.find(function (e) { return e.id === last; });
+  const target = found ? found.id : (entries[0] && entries[0].id);
+  if (target) await openCanvas(target);
+  setInterval(scheduleSave, 15000);
+}
+
+// 内联 onclick 需要全局函数；集中在这里暴露，方便以后改成事件绑定。
+Object.assign(window, {
+  newCanvas, renameCanvas, removeCanvas, openVault,
+  addText, pickImage, insertImage,
+  bindSelected, unbindSelected, unlinkSelected, enterMode, deleteSelected,
+  locateRoot, openCanvas, openSettings,
+});
+
+boot();

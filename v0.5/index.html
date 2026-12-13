@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"/>
+<title>Node · 画布</title>
+<link rel="stylesheet" href="./style.css"/>
+</head>
+<body>
+<aside id="side">
+  <div class="vault">
+    <div class="label">笔记库</div>
+    <div class="name" id="vaultPath">…</div>
+  </div>
+  <div class="list" id="canvasList"><div class="empty">加载中…</div></div>
+  <div class="acts">
+    <button onclick="newCanvas()">＋ 新建画布</button>
+    <button onclick="renameCanvas()">重命名当前</button>
+    <button onclick="removeCanvas()">删除当前</button>
+    <button onclick="openVault()">打开文件夹</button>
+  </div>
+</aside>
+
+<div id="bar">
+  <button onclick="addText()">＋ 文字</button>
+  <button onclick="pickImage()">＋ 图片</button>
+  <span class="sepbar"></span>
+  <button onclick="bindSelected()">绑定</button>
+  <button onclick="unbindSelected()">解绑</button>
+  <button onclick="unlinkSelected()">断开父子</button>
+  <button onclick="enterMode('parent')" id="btnParent">连父子</button>
+  <button onclick="deleteSelected()">删除</button>
+  <span class="sepbar"></span>
+  <button onclick="locateRoot()">回到根节点</button>
+  <button onclick="openSettings()">设置</button>
+  <span id="status" class="status">未选中</span>
+  <input id="file" type="file" accept="image/*" hidden onchange="insertImage(this)"/>
+</div>
+
+<div id="hint">Esc 取消选中 · hjkl/方向键 导航 · Shift+方向 加选 · Enter/i 编辑 · Tab 建子 · o 建同级 · x 删 · u 撤销 · = - 缩放图片 · za 一层 ↔ 全部展开 · 右键双击节点 = 折叠 · G 最新节点 · Ctrl+V 粘贴 · R / Ctrl+R 整理 · gb 绑定/解绑 · c 连子 / d 断子 · gg 回根 · 模式与排版在「设置」里</div>
+<div id="zoom">100%</div>
+
+<div id="stage">
+  <div id="world">
+    <svg id="edges" width="1" height="1"></svg>
+  </div>
+</div>
+
+<script type="module" src="./main.js"></script>
+</body>
+</html>

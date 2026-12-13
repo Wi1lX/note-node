@@ -1,0 +1,579 @@
+// 动作层：一次操作里“改数据 + 重渲染 + 存盘”的完整编排。
+//
+// 每个会改数据的动作都用 withHistory 包住：它负责在开始时给数据拍“前像”，
+// 结束时 diff 出变化量交给 history.js。所以这里不再手工 pushHistory。
+//
+// 放在渲染层之上、输入层之下：
+//   render 只画，input 只收事件，actions 决定“一次点击到底发生了什么”。
+
+import { cards, links, groups, selected, view, state, cardById, groupOf } from './state.js';
+import { descendantsOf, affectedBy, childLinkOf, hasDirectLink, normalizeGroup } from './graph.js';
+import { cardHeight } from './measure.js';
+import {
+  renderText, renderImage, renderGroupsLayer, positionGroup, applyPositions,
+  redrawEdges, refreshVisibility, refreshSelection, updateStatus, selectOnly, selectedCard, startEditing,
+  cardAtPoint, nearestCard, setAfterEditHook, centerOnCard, ensureVisible,
+  screenRectOf, applyView,
+} from './render.js';
+import { scheduleSave, toast } from './io.js';
+import { tidyLayout } from './layout.js';
+import { settings } from './settings.js';
+import {
+  withHistory, begin, end,
+  undo as histUndo, redo as histRedo, configureHistory,
+} from './history.js';
+
+// ================= 自动整理 =================
+// 全画布重排（不做局部）：局部排容易和旁边没参与的子树压在一起。
+// 只在"自动模式"下由动作触发；手动模式里除了 R 键，一律不整理。
+// 不记历史：它总是在调用方的事务里执行，撤销时和那个动作一起回退。
+export function isAutoMode() { return settings.mode !== 'manual'; }
+
+function layoutNow(scopeId) {
+  if (!cards.length) return false;
+  // 先记住锚点（选中的、否则根）在屏幕上的位置；排完之后把它按回原位，
+  // 这样整理只重排节点，不会把整个视野甩到别处（"画面乱跑"就是这个）。
+  const anchor = selectedCard() || cardById(state.ROOT_ID);
+  const before = (anchor && anchor.el) ? screenRectOf(anchor) : null;
+
+  const ok = tidyLayout(cards, links, groups, cardHeight, scopeId == null ? null : scopeId, { mode: settings.layout });
+  if (!ok) return false;
+  applyPositions();
+  renderGroupsLayer();
+  redrawEdges();
+
+  if (anchor && before) {
+    const after = screenRectOf(anchor);
+    view.x += before.left - after.left;
+    view.y += before.top - after.top;
+    applyView();
+  }
+  return true;
+}
+
+/** 自动模式：动作后整理；手动模式：什么都不做。 */
+function autoTidy() {
+  if (isAutoMode()) layoutNow(null);
+}
+
+// ================= 新建节点 =================
+export function addTextNode(x, y, text, parent) {
+  return withHistory('新建节点', function () {
+    const card = { id: ++state.seq, type: 'text', x: x, y: y, w: 64, text: text || '', collapsed: false };
+    cards.push(card);
+    renderText(card);
+    attachDrag(card.el, card);
+    if (parent) links.push({ parent: parent.id, child: card.id });
+    refreshVisibility(); redrawEdges();
+    if (parent) {
+      card.w = card.el.offsetWidth;   // 立刻量宽度，否则整理会用旧值算位置
+      autoTidy();
+    }
+    return card;
+  });
+}
+
+/** 子节点落点：父节点右侧一列，纵向排到已有子节点下面（避免叠在一起）。 */
+export function childDropPoint(parent) {
+  let y = parent.y;
+  for (const l of links) {
+    if (l.parent !== parent.id) continue;
+    const c = cardById(l.child);
+    if (c) y = Math.max(y, c.y + cardHeight(c) + 40);
+  }
+  return { x: parent.x + parent.w + 110, y: y };
+}
+
+/** 落一张图片节点（dataURL 已就绪，宽高比由调用方探好）。 */
+export function addImageNode(parent, dataUrl, ratio, atY) {
+  return withHistory('插入图片', function () {
+    const p = parent || cardById(state.ROOT_ID);
+    const card = {
+      id: ++state.seq, type: 'image',
+      x: p.x + p.w + 110, y: (atY == null ? p.y : atY),
+      w: 380, src: dataUrl, ratio: ratio || 1, collapsed: false,
+    };
+    cards.push(card);
+    renderImage(card);
+    attachResize(card.el, card);
+    attachDrag(card.el, card);
+    links.push({ parent: p.id, child: card.id });
+    refreshVisibility(); redrawEdges();
+    autoTidy();
+    scheduleSave();
+    return card;
+  });
+}
+
+export function createChild() {
+  const cur = selectedCard();
+  if (!cur) return;
+  withHistory('新建子节点', function () {
+    const at = childDropPoint(cur);   // 落在已有子节点下方，手动模式下也不会一上来就叠住
+    const n = addTextNode(at.x, at.y, '', cur);
+    selectOnly(n.id);
+    centerOnCard(n);        // 新建后直接居中到它，免得落在视野边角
+    startEditing(n);
+  });
+}
+
+export function createSibling() {
+  const cur = selectedCard();
+  if (!cur) return;
+  const l = childLinkOf(cur.id);
+  const p = l ? cardById(l.parent) : null;
+  if (!p) { createChild(); return; }
+  withHistory('新建同级节点', function () {
+    const n = addTextNode(cur.x, cur.y + cardHeight(cur) + 40, '', p);
+    selectOnly(n.id);
+    centerOnCard(n);
+    startEditing(n);
+  });
+}
+
+export function defaultParent() {
+  const cur = selectedCard();
+  return cur || cardById(state.ROOT_ID);
+}
+
+// ================= 删除 / 关系 =================
+export function deleteSelected() {
+  if (!selected.size) { toast('先选中节点'); return; }
+  if (selected.has(state.ROOT_ID)) { toast('根节点不能删除'); return; }
+  withHistory('删除节点', function () {
+    const ids = [...selected];
+    for (const id of ids) {
+      const c = cardById(id);
+      if (c && c.el) c.el.remove();
+      const i = cards.findIndex(x => x.id === id);
+      if (i >= 0) cards.splice(i, 1);
+    }
+    for (let i = links.length - 1; i >= 0; i--) {
+      if (ids.indexOf(links[i].parent) >= 0 || ids.indexOf(links[i].child) >= 0) links.splice(i, 1);
+    }
+    for (let i = groups.length - 1; i >= 0; i--) {
+      groups[i].members = groups[i].members.filter(function (m) { return ids.indexOf(m) < 0; });
+      if (groups[i].members.length < 2) { if (groups[i].el) groups[i].el.remove(); groups.splice(i, 1); }
+    }
+    selected.clear(); refreshSelection(); updateStatus(); refreshVisibility(); redrawEdges(); scheduleSave();
+  });
+}
+
+export function bindSelected() {
+  if (selected.size < 2) { toast('先选中 2 个以上节点'); return; }
+  withHistory('绑定组', function () {
+    const ids = [...selected];
+    const touched = groups.filter(function (g) { return g.members.some(function (m) { return ids.indexOf(m) >= 0; }); });
+    const merged = new Set(ids);
+    for (const g of touched) for (const m of g.members) merged.add(m);
+    for (const g of touched) { if (g.el) g.el.remove(); const i = groups.indexOf(g); if (i >= 0) groups.splice(i, 1); }
+    const g = { id: 'g' + (++state.seq), members: [...merged] };
+    groups.push(g);
+    normalizeGroup(g);
+    renderGroupsLayer(); redrawEdges(); scheduleSave();
+    toast('已绑定 ' + merged.size + ' 个节点');
+    selectOnly(null);
+  });
+}
+
+export function unbindSelected() {
+  if (!selected.size) { toast('先选中节点'); return; }
+  withHistory('解绑', function () {
+    const ids = [...selected];
+    let n = 0;
+    for (let i = groups.length - 1; i >= 0; i--) {
+      if (groups[i].members.some(function (m) { return ids.indexOf(m) >= 0; })) {
+        if (groups[i].el) groups[i].el.remove();
+        groups.splice(i, 1); n++;
+      }
+    }
+    redrawEdges(); scheduleSave();
+    toast(n ? ('已解除 ' + n + ' 个绑定') : '没有绑定');
+  });
+}
+
+/** gb：选中的节点在组里就解绑，不在组里就绑定（一个键来回切）。 */
+export function toggleGroup() {
+  if (!selected.size) { toast('先选中节点'); return; }
+  const inGroup = [...selected].some(function (id) { return !!groupOf(id); });
+  if (inGroup) unbindSelected(); else bindSelected();
+}
+
+export function unlinkSelected() {
+  if (!selected.size) { toast('先选中节点'); return; }
+  withHistory('断开父子', function () {
+    const ids = [...selected];
+    let n = 0;
+    for (let i = links.length - 1; i >= 0; i--) {
+      if (ids.indexOf(links[i].parent) >= 0 || ids.indexOf(links[i].child) >= 0) { links.splice(i, 1); n++; }
+    }
+    refreshVisibility(); redrawEdges(); scheduleSave();
+    toast(n ? ('已断开 ' + n + ' 条') : '没有连线');
+  });
+}
+
+// ================= 换父级 =================
+export function reparent(childId, newParentId) {
+  const child = cardById(childId), np = cardById(newParentId);
+  if (!child || !np) return false;
+  if (child.id === state.ROOT_ID) return false;
+  if (childId === newParentId) return false;
+  if (descendantsOf(childId).has(newParentId)) return false;
+  if (hasDirectLink(newParentId, childId)) return false;
+
+  return withHistory('换父级', function () {
+    const oldLink = childLinkOf(childId);     // 换之前先记住旧父级，之后要单独排它
+    for (let i = links.length - 1; i >= 0; i--) if (links[i].child === childId) links.splice(i, 1);
+    links.push({ parent: newParentId, child: childId });
+
+    const set = affectedBy(childId);
+    const newX = np.x + np.w + 110;
+    const newY = np.y + 20;
+    const dx = newX - child.x, dy = newY - child.y;
+    for (const id of set) {
+      const c = cardById(id); if (!c) continue;
+      c.x += dx; c.y += dy;
+      if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
+    }
+    // 自动模式下换完父级就全排；手动模式下拖拽不会走到这里，保持原位置
+    autoTidy();
+    renderGroupsLayer(); refreshVisibility(); redrawEdges(); scheduleSave();
+    return true;
+  });
+}
+
+// ================= 连父子模式 =================
+export function enterMode(next) {
+  state.relMode = (state.relMode === next) ? 'idle' : next;
+  state.parentPick = null;
+  if (state.relMode !== 'idle') selectOnly(null);
+  updateStatus();
+}
+
+function onCardClickForRelation(card) {
+  if (state.relMode !== 'parent') return false;
+  if (!state.parentPick) {
+    state.parentPick = card.id;
+    selectOnly(card.id);
+    return true;
+  }
+  if (state.parentPick === card.id) return true;
+
+  const parentId = state.parentPick;
+  if (card.id === state.ROOT_ID) { toast('根节点不能当子节点'); return true; }
+  if (descendantsOf(card.id).has(parentId)) { toast('不能连成环'); state.parentPick = null; state.relMode = 'idle'; updateStatus(); return true; }
+  if (hasDirectLink(parentId, card.id)) { toast('已经是父子了'); state.parentPick = null; state.relMode = 'idle'; updateStatus(); return true; }
+
+  withHistory('连线', function () {
+    // 单父约束：连新父级前先摘掉旧的父级连线
+    for (let i = links.length - 1; i >= 0; i--) if (links[i].child === card.id) links.splice(i, 1);
+    links.push({ parent: parentId, child: card.id });
+    state.parentPick = null;
+    selectOnly(null);
+    state.relMode = 'idle';
+    autoTidy();
+    redrawEdges(); scheduleSave(); updateStatus();
+  });
+  return true;
+}
+
+/**
+ * f：把下一个选中的节点挂到当前节点下面。
+ * 不管当前节点有没有父级都能用——它只决定"谁当父"，不改自己那一侧。
+ */
+export function startPickChild() {
+  const cur = selectedCard();
+  if (!cur) { toast('先选中节点'); return; }
+  state.relMode = 'parent';
+  state.parentPick = cur.id;
+  selectOnly(cur.id);
+  updateStatus();
+  toast('再选一个节点，它成为子节点');
+}
+
+/**
+ * F：断开当前节点的所有子节点（子节点各自独立）。
+ * 注意不是断它自己的父级——那样有父级的节点就没法再连别人了。
+ */
+export function detachChildren() {
+  const cur = selectedCard();
+  if (!cur) { toast('先选中节点'); return; }
+  const n = links.filter(function (l) { return l.parent === cur.id; }).length;
+  if (!n) { toast('这个节点没有子节点'); return; }
+  withHistory('断开子节点', function () {
+    for (let i = links.length - 1; i >= 0; i--) if (links[i].parent === cur.id) links.splice(i, 1);
+    refreshVisibility(); redrawEdges(); scheduleSave();
+  });
+  toast('已断开 ' + n + ' 个子节点');
+}
+
+// ================= 移动 / 缩放 =================
+export function nudge(dx, dy) {
+  const cur = selectedCard(); if (!cur) return;
+  withHistory('移动节点', function () {
+    const set = affectedBy(cur.id);
+    for (const id of set) {
+      const c = cardById(id); if (!c) continue;
+      c.x += dx; c.y += dy;
+      if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
+    }
+    for (const g of groups) positionGroup(g);
+    redrawEdges(); scheduleSave();
+  });
+}
+
+export function scaleSelected(f) {
+  const cur = selectedCard();
+  if (!cur || cur.type !== 'image') return;
+  withHistory('缩放图片', function () {
+    const w = Math.max(40, Math.round(cur.w * f));
+    cur.w = w;
+    if (cur.el) { cur.el.style.width = w + 'px'; cur.el.style.height = Math.round(w / (cur.ratio || 1)) + 'px'; }
+    for (const g of groups) positionGroup(g);
+    redrawEdges(); scheduleSave();
+  });
+}
+
+export function toggleCollapse() {
+  toggleCollapseOf(selectedCard());
+}
+
+/** 按节点折叠/展开（右键双击、za/zo/zc 都走这里）。 */
+export function setCollapsedOf(card, value) {
+  if (!card) return;
+  if (value && !descendantsOf(card.id).size) return;
+  if (!!card.collapsed === !!value) return;
+  withHistory(value ? '收起' : '展开', function () {
+    card.collapsed = !!value;
+    refreshVisibility(); scheduleSave();
+  });
+}
+
+export function toggleCollapseOf(card) {
+  if (card) setCollapsedOf(card, !card.collapsed);
+}
+
+/**
+ * za：在「只展开一层」和「全部展开」之间来回切。
+ *   一层：根节点展开，其它父节点全收起（看得见根和它的直接子节点）
+ *   全展：所有父节点都展开
+ * 当前不是"一层"就先去一层（从全收、全展、部分展开都落回一层）；
+ * 已经是一层就全部展开。收起某一棵子树用右键双击那个节点。
+ */
+export function toggleAllCollapsed() {
+  const parents = cards.filter(c => descendantsOf(c.id).size > 0);
+  if (!parents.length) return;
+
+  const root = cardById(state.ROOT_ID);
+  const rootHasKids = !!(root && descendantsOf(root.id).size > 0);
+  const atOneLevel = rootHasKids && !root.collapsed &&
+    parents.every(c => c.id === state.ROOT_ID || c.collapsed);
+
+  if (atOneLevel) {
+    withHistory('全部展开', function () {
+      for (const c of parents) c.collapsed = false;
+      refreshVisibility(); scheduleSave();
+    });
+  } else {
+    withHistory('展开一层', function () {
+      for (const c of parents) c.collapsed = (c.id !== state.ROOT_ID);
+      refreshVisibility(); scheduleSave();
+    });
+  }
+}
+
+// ================= 一键整理 =================
+export function runTidy(scopeId) {
+  if (!cards.length) return;
+  withHistory('整理', function () {
+    if (!layoutNow(scopeId)) return;
+    scheduleSave();
+  });
+}
+
+/**
+ * R 键：
+ *   自动模式 → 全画布整理
+ *   手动模式 → 只整理选中节点的子树；没选中就什么都不做
+ *             （手动模式下"整张整理"等于把手摆的位置全冲掉，没有意义）
+ */
+export function runTidySmart() {
+  if (isAutoMode()) { runTidy(null); return; }
+  const cur = selectedCard();
+  if (!cur) { toast('手动模式：先选中要整理的节点'); return; }
+  runTidy(cur.id);
+}
+
+// ================= 撤销 / 重做 =================
+export function undo() {
+  if (histUndo()) scheduleSave();
+}
+
+export function redo() {
+  if (histRedo()) scheduleSave();
+}
+
+// ================= 加载（不记历史） =================
+export function restoreFrom(json) {
+  const data = JSON.parse(json);
+  state.suppressHistory = true;
+  clearAll();
+  state.seq = 0;
+  for (const c of (data.cards || [])) {
+    state.seq = Math.max(state.seq, c.id);
+    cards.push({ id: c.id, type: c.type, x: c.x, y: c.y, w: c.w,
+      text: c.text || '', src: c.src || null, ratio: c.ratio || 1, collapsed: !!c.collapsed });
+  }
+  for (const l of (data.links || [])) links.push({ parent: l.parent, child: l.child });
+  for (const g of (data.groups || [])) groups.push({ id: g.id, members: g.members.slice() });
+  state.ROOT_ID = data.rootId;
+  for (const c of cards) {
+    if (c.type === 'image') { renderImage(c); attachResize(c.el, c); }
+    else renderText(c);
+    attachDrag(c.el, c);
+  }
+  renderGroupsLayer(); refreshVisibility(); redrawEdges(); updateStatus();
+  state.suppressHistory = false;
+}
+
+export function clearAll() {
+  for (const c of cards) if (c.el) c.el.remove();
+  for (const g of groups) if (g.el) g.el.remove();
+  cards.length = 0; links.length = 0; groups.length = 0;
+  selected.clear(); state.editingId = null; state.mode = 'normal';
+}
+
+// ================= 卡片上的指针交互 =================
+export function attachDrag(el, card) {
+  // 右键双击 = 折叠/展开这个节点（右键在节点上本来没有任何功能；
+  // 用双击而不是单击，是为了不和「右键起手拖画布」的习惯打架）
+  let lastRight = 0, rightX = 0, rightY = 0;
+  el.addEventListener('pointerdown', function (e) {
+    if (e.button !== 2) return;
+    const now = Date.now();
+    if (now - lastRight < 400 && Math.abs(e.clientX - rightX) < 6 && Math.abs(e.clientY - rightY) < 6) {
+      e.preventDefault();
+      lastRight = 0;
+      toggleCollapseOf(card);
+      return;
+    }
+    lastRight = now; rightX = e.clientX; rightY = e.clientY;
+  });
+
+  el.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return;
+    if (e.target.classList.contains('grip')) return;
+    if (onCardClickForRelation(card)) { e.preventDefault(); return; }
+    if (state.editingId === card.id && e.target.tagName === 'DIV' && card.body.contains(e.target)) {
+      return; // 编辑中点在文本上：继续编辑
+    }
+    if (state.editingId === card.id && card.body) card.body.blur();
+
+    if (e.shiftKey) {
+      if (selected.has(card.id)) selected.delete(card.id); else selected.add(card.id);
+    } else if (!selected.has(card.id)) {
+      selected.clear(); selected.add(card.id);
+    }
+    refreshSelection(); updateStatus();
+
+    // 自动模式：拖到别的节点上 = 换父级（松手后整理）
+    // 手动模式：拖就是移动，不换父级、不整理
+    const freeMove = !isAutoMode();
+    const set = affectedBy(card.id);
+    const start = { x: e.clientX, y: e.clientY };
+    const origin = new Map([...set].map(function (id) {
+      const c = cardById(id); return [id, { x: c.x, y: c.y }];
+    }));
+    let moved = false, dragging = false, lastX = start.x, lastY = start.y;
+    const prevZ = el.style.zIndex;
+    el.style.zIndex = 9999;
+
+    function move(ev) {
+      if (!moved && Math.abs(ev.clientX - start.x) + Math.abs(ev.clientY - start.y) < 4) return;
+      if (!moved && freeMove) { begin('移动节点'); dragging = true; }
+      moved = true;
+      lastX = ev.clientX; lastY = ev.clientY;
+      if (!freeMove) return;
+      const dx = (ev.clientX - start.x) / view.k;
+      const dy = (ev.clientY - start.y) / view.k;
+      for (const [id, o] of origin) {
+        const c = cardById(id); if (!c) continue;
+        c.x = o.x + dx; c.y = o.y + dy;
+        if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
+      }
+      for (const g of groups) positionGroup(g);
+      redrawEdges();
+    }
+    function up(ev) {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      el.style.zIndex = prevZ;
+      if (dragging) { end(); dragging = false; }
+      if (!moved || freeMove) return;
+      const exclude = new Set([card.id, ...descendantsOf(card.id)]);
+      let target = cardAtPoint(lastX, lastY, exclude);
+      if (!target) target = nearestCard(lastX, lastY, exclude, 90).card;
+      if (target) reparent(card.id, target.id);
+    }
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+  el.addEventListener('dblclick', function () { if (card.type === 'text') startEditing(card); });
+}
+
+export function attachResize(el, card) {
+  const grip = document.createElement('div');
+  grip.className = 'grip';
+  grip.addEventListener('pointerdown', function (e) {
+    e.stopPropagation(); e.preventDefault();
+    // 拖拽是持续手势：按下开事务，松手才结束（不能用 withHistory 包一层，
+    // 那样函数返回时就结束了，拖动过程全都不进历史）。
+    begin('缩放图片');
+    const startX = e.clientX, startW = el.offsetWidth;
+    function move(ev) {
+      const w = Math.max(40, Math.round(startW + (ev.clientX - startX) / view.k));
+      card.w = w;
+      el.style.width = w + 'px';
+      el.style.height = Math.round(w / (card.ratio || 1)) + 'px';
+    }
+    function up() {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      autoTidy();                      // 自动模式下大小变了就重排
+      ensureVisible(card);             // 别让它被整理挪出视野
+      for (const g of groups) positionGroup(g);
+      redrawEdges(); scheduleSave();
+      end();
+    }
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  });
+  el.appendChild(grip);
+}
+
+// ================= 撤销的渲染钩子 =================
+configureHistory({
+  mount(c) {
+    if (c.type === 'image') { renderImage(c); attachResize(c.el, c); }
+    else renderText(c);
+    attachDrag(c.el, c);
+  },
+  unmount(c) { if (c.el) c.el.remove(); },
+  sync(c) {
+    if (!c.el) return;
+    c.el.style.left = c.x + 'px';
+    c.el.style.top = c.y + 'px';
+    if (c.type === 'image') {
+      c.el.style.width = c.w + 'px';
+      c.el.style.height = Math.round(c.w / (c.ratio || 1)) + 'px';
+    } else if (c.body && c.body.textContent !== (c.text || '')) {
+      c.body.textContent = c.text || '';
+    }
+  },
+  after() {
+    refreshVisibility(); redrawEdges(); renderGroupsLayer(); updateStatus();
+  },
+});
+
+// 文字编辑提交后自动整理父级子树（render 通过这个钩子回调，避免循环依赖）
+setAfterEditHook(function (card) { autoTidy(); });

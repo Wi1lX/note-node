@@ -6,13 +6,14 @@
 // 放在渲染层之上、输入层之下：
 //   render 只画，input 只收事件，actions 决定“一次点击到底发生了什么”。
 
-import { cards, links, groups, selected, view, state, cardById } from './state.js';
+import { cards, links, groups, selected, view, state, cardById, groupOf } from './state.js';
 import { descendantsOf, affectedBy, childLinkOf, hasDirectLink, normalizeGroup } from './graph.js';
 import { cardHeight } from './measure.js';
 import {
   renderText, renderImage, renderGroupsLayer, positionGroup, applyPositions,
   redrawEdges, refreshVisibility, refreshSelection, updateStatus, selectOnly, selectedCard, startEditing,
   cardAtPoint, nearestCard, setAfterEditHook, centerOnCard, ensureVisible,
+  screenRectOf, applyView,
 } from './render.js';
 import { scheduleSave, toast } from './io.js';
 import { tidyLayout } from './layout.js';
@@ -24,15 +25,35 @@ import {
 
 // ================= 自动整理 =================
 // 全画布重排（不做局部）：局部排容易和旁边没参与的子树压在一起。
+// 只在"自动模式"下由动作触发；手动模式里除了 R 键，一律不整理。
 // 不记历史：它总是在调用方的事务里执行，撤销时和那个动作一起回退。
-function layoutNow() {
+export function isAutoMode() { return settings.mode !== 'manual'; }
+
+function layoutNow(scopeId) {
   if (!cards.length) return false;
-  const ok = tidyLayout(cards, links, groups, cardHeight, null, { mode: settings.layout });
+  // 先记住锚点（选中的、否则根）在屏幕上的位置；排完之后把它按回原位，
+  // 这样整理只重排节点，不会把整个视野甩到别处（"画面乱跑"就是这个）。
+  const anchor = selectedCard() || cardById(state.ROOT_ID);
+  const before = (anchor && anchor.el) ? screenRectOf(anchor) : null;
+
+  const ok = tidyLayout(cards, links, groups, cardHeight, scopeId == null ? null : scopeId, { mode: settings.layout });
   if (!ok) return false;
   applyPositions();
   renderGroupsLayer();
   redrawEdges();
+
+  if (anchor && before) {
+    const after = screenRectOf(anchor);
+    view.x += before.left - after.left;
+    view.y += before.top - after.top;
+    applyView();
+  }
   return true;
+}
+
+/** 自动模式：动作后整理；手动模式：什么都不做。 */
+function autoTidy() {
+  if (isAutoMode()) layoutNow(null);
 }
 
 // ================= 新建节点 =================
@@ -46,7 +67,7 @@ export function addTextNode(x, y, text, parent) {
     refreshVisibility(); redrawEdges();
     if (parent) {
       card.w = card.el.offsetWidth;   // 立刻量宽度，否则整理会用旧值算位置
-      layoutNow();
+      autoTidy();
     }
     return card;
   });
@@ -78,7 +99,7 @@ export function addImageNode(parent, dataUrl, ratio, atY) {
     attachDrag(card.el, card);
     links.push({ parent: p.id, child: card.id });
     refreshVisibility(); redrawEdges();
-    layoutNow();
+    autoTidy();
     scheduleSave();
     return card;
   });
@@ -88,7 +109,8 @@ export function createChild() {
   const cur = selectedCard();
   if (!cur) return;
   withHistory('新建子节点', function () {
-    const n = addTextNode(cur.x + cur.w + 110, cur.y, '', cur);
+    const at = childDropPoint(cur);   // 落在已有子节点下方，手动模式下也不会一上来就叠住
+    const n = addTextNode(at.x, at.y, '', cur);
     selectOnly(n.id);
     centerOnCard(n);        // 新建后直接居中到它，免得落在视野边角
     startEditing(n);
@@ -170,6 +192,13 @@ export function unbindSelected() {
   });
 }
 
+/** gb：选中的节点在组里就解绑，不在组里就绑定（一个键来回切）。 */
+export function toggleGroup() {
+  if (!selected.size) { toast('先选中节点'); return; }
+  const inGroup = [...selected].some(function (id) { return !!groupOf(id); });
+  if (inGroup) unbindSelected(); else bindSelected();
+}
+
 export function unlinkSelected() {
   if (!selected.size) { toast('先选中节点'); return; }
   withHistory('断开父子', function () {
@@ -206,8 +235,8 @@ export function reparent(childId, newParentId) {
       c.x += dx; c.y += dy;
       if (c.el) { c.el.style.left = c.x + 'px'; c.el.style.top = c.y + 'px'; }
     }
-    // 旧父级和新父级各排一次（先旧后新，新父级可能就在旧子树里）
-    layoutNow();
+    // 自动模式下换完父级就全排；手动模式下拖拽不会走到这里，保持原位置
+    autoTidy();
     renderGroupsLayer(); refreshVisibility(); redrawEdges(); scheduleSave();
     return true;
   });
@@ -228,16 +257,48 @@ function onCardClickForRelation(card) {
     selectOnly(card.id);
     return true;
   }
-  if (state.parentPick !== card.id) {
-    withHistory('连线', function () {
-      links.push({ parent: state.parentPick, child: card.id });
-      state.parentPick = null;
-      selectOnly(null);
-      state.relMode = 'idle';
-      redrawEdges(); scheduleSave(); updateStatus();
-    });
-  }
+  if (state.parentPick === card.id) return true;
+
+  const parentId = state.parentPick;
+  if (card.id === state.ROOT_ID) { toast('根节点不能当子节点'); return true; }
+  if (descendantsOf(card.id).has(parentId)) { toast('不能连成环'); state.parentPick = null; state.relMode = 'idle'; updateStatus(); return true; }
+  if (hasDirectLink(parentId, card.id)) { toast('已经是父子了'); state.parentPick = null; state.relMode = 'idle'; updateStatus(); return true; }
+
+  withHistory('连线', function () {
+    // 单父约束：连新父级前先摘掉旧的父级连线
+    for (let i = links.length - 1; i >= 0; i--) if (links[i].child === card.id) links.splice(i, 1);
+    links.push({ parent: parentId, child: card.id });
+    state.parentPick = null;
+    selectOnly(null);
+    state.relMode = 'idle';
+    autoTidy();
+    redrawEdges(); scheduleSave(); updateStatus();
+  });
   return true;
+}
+
+/**
+ * gf：父子关系的开关。
+ *   选中的节点已经有父级 → 切断它和父级的连线（解除父子）
+ *   选中的节点没有父级   → 进入"选子节点"状态，下一次点中的节点挂到它下面
+ */
+export function connectOrDetach() {
+  const cur = selectedCard();
+  if (!cur) { toast('先选中节点'); return; }
+  const l = childLinkOf(cur.id);
+  if (l) {
+    withHistory('断开父子', function () {
+      for (let i = links.length - 1; i >= 0; i--) if (links[i].child === cur.id) links.splice(i, 1);
+      refreshVisibility(); redrawEdges(); scheduleSave();
+    });
+    toast('已解除与父级的连接');
+    return;
+  }
+  state.relMode = 'parent';
+  state.parentPick = cur.id;
+  selectOnly(cur.id);
+  updateStatus();
+  toast('再选一个节点，它成为子节点');
 }
 
 // ================= 移动 / 缩放 =================
@@ -319,11 +380,20 @@ export function toggleAllCollapsed() {
 export function runTidy(scopeId) {
   if (!cards.length) return;
   withHistory('整理', function () {
-    const ok = tidyLayout(cards, links, groups, cardHeight, scopeId, { mode: settings.layout });
-    if (!ok) return;
-    applyPositions();
-    renderGroupsLayer(); redrawEdges(); scheduleSave();
+    if (!layoutNow(scopeId)) return;
+    scheduleSave();
   });
+}
+
+/**
+ * R 键：
+ *   自动模式 → 全画布整理
+ *   手动模式 → 有选中就整理选中节点的子树，没选中就整张
+ */
+export function runTidySmart() {
+  if (isAutoMode()) { runTidy(null); return; }
+  const cur = selectedCard();
+  runTidy(cur ? cur.id : null);
 }
 
 // ================= 撤销 / 重做 =================
@@ -398,7 +468,9 @@ export function attachDrag(el, card) {
     }
     refreshSelection(); updateStatus();
 
-    const freeMove = e.ctrlKey;
+    // 自动模式：拖到别的节点上 = 换父级（松手后整理）
+    // 手动模式：拖就是移动，不换父级、不整理
+    const freeMove = !isAutoMode();
     const set = affectedBy(card.id);
     const start = { x: e.clientX, y: e.clientY };
     const origin = new Map([...set].map(function (id) {
@@ -459,7 +531,7 @@ export function attachResize(el, card) {
     function up() {
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
-      layoutNow();                     // 大小变了，重排全画布
+      autoTidy();                      // 自动模式下大小变了就重排
       ensureVisible(card);             // 别让它被整理挪出视野
       for (const g of groups) positionGroup(g);
       redrawEdges(); scheduleSave();
@@ -496,4 +568,4 @@ configureHistory({
 });
 
 // 文字编辑提交后自动整理父级子树（render 通过这个钩子回调，避免循环依赖）
-setAfterEditHook(function (card) { layoutNow(); });
+setAfterEditHook(function (card) { autoTidy(); });

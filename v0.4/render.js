@@ -76,6 +76,18 @@ export function renderText(card) {
   body.contentEditable = 'false';
   el.appendChild(body);
 
+  // 键盘监听只绑这一次（以前每次进编辑都绑一个、从不移除，
+  // 编辑过两次的节点按一次 Tab 会插 4 个空格）。
+  body.addEventListener('keydown', function (e) {
+    if (state.editingId !== card.id) return;
+    e.stopPropagation();
+    if (e.key === 'Escape') { e.preventDefault(); body.blur(); return; }
+    if (e.key === 'Tab' && !e.isComposing) {
+      e.preventDefault();
+      document.execCommand('insertText', false, '  ');
+    }
+  });
+
   world.appendChild(el);
   card.el = el; card.body = body;
   requestAnimationFrame(function () {
@@ -262,11 +274,6 @@ export function startEditing(card) {
     scheduleSave();
   }
   card.body.addEventListener('blur', finish, { once: true });
-  card.body.addEventListener('keydown', function (e) {
-    e.stopPropagation();
-    if (e.key === 'Escape') { e.preventDefault(); card.body.blur(); }
-    if (e.key === 'Tab') { e.preventDefault(); document.execCommand('insertText', false, '  '); }
-  });
 }
 
 // ---------- 视图定位 ----------

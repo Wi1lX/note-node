@@ -1,14 +1,15 @@
 // 设置页：一个覆盖层页面，配置存在 localStorage（换画布、重启都保留）。
 //
-// 目前两项：
-//   1. 组框显示（原来绑在 G 上，挪进设置）
+// 三项：
+//   1. 组框显示
 //   2. 整理布局：对齐列 / 紧凑
+//   3. 整理模式：自动 / 手动
 //
 // 这个模块不依赖任何别的模块，只碰 DOM 和 localStorage。
 
 const KEY = 'node:settings';
 
-const DEFAULTS = { showGroups: false, layout: 'columns' };
+const DEFAULTS = { showGroups: false, layout: 'columns', mode: 'auto' };
 
 export const settings = Object.assign({}, DEFAULTS);
 
@@ -20,6 +21,7 @@ function load() {
       if (saved && typeof saved === 'object') {
         if (typeof saved.showGroups === 'boolean') settings.showGroups = saved.showGroups;
         if (saved.layout === 'compact' || saved.layout === 'columns') settings.layout = saved.layout;
+        if (saved.mode === 'auto' || saved.mode === 'manual') settings.mode = saved.mode;
       }
     }
   } catch (e) { /* 坏数据就用默认值 */ }
@@ -72,7 +74,21 @@ export function openSettings() {
         '</label>' +
       '</div>' +
 
-      '<div class="settings-hint">Esc 关闭 · 下次按 R 整理时生效</div>' +
+      '<div class="settings-block">' +
+        '<div class="settings-label">整理模式</div>' +
+        '<label class="settings-row">' +
+          '<input type="radio" name="set-mode" value="auto"' +
+            (settings.mode === 'auto' ? ' checked' : '') + '/>' +
+          '<span>自动：拖动换父级；新建/编辑/缩放后自动全画布整理；Ctrl+方向、HJKL 移动关闭</span>' +
+        '</label>' +
+        '<label class="settings-row">' +
+          '<input type="radio" name="set-mode" value="manual"' +
+            (settings.mode === 'manual' ? ' checked' : '') + '/>' +
+          '<span>手动：拖动只移动不换父级；不自动整理；R 整理选中节点的子树</span>' +
+        '</label>' +
+      '</div>' +
+
+      '<div class="settings-hint">Esc 关闭 · 排版模式下次整理时生效</div>' +
     '</div>';
 
   layer.addEventListener('pointerdown', function (e) {
@@ -88,6 +104,12 @@ export function openSettings() {
   layer.querySelectorAll('input[name="set-layout"]').forEach(function (radio) {
     radio.addEventListener('change', function () {
       if (radio.checked) { settings.layout = radio.value; persist(); }
+    });
+  });
+
+  layer.querySelectorAll('input[name="set-mode"]').forEach(function (radio) {
+    radio.addEventListener('change', function () {
+      if (radio.checked) { settings.mode = radio.value; persist(); }
     });
   });
 

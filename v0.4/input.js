@@ -5,16 +5,17 @@
 
 import { cards, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
+import { settings } from './settings.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus,
-  selectOnly, selectedCard, startEditing, fitAll, locateRoot, locateNewest,
+  selectOnly, selectedCard, startEditing, locateRoot, locateNewest,
   ensureVisible, centerOnCard,
 } from './render.js';
 import {
   nudge, scaleSelected, deleteSelected, undo, redo,
-  createChild, createSibling, runTidy,
+  createChild, createSibling, runTidy, runTidySmart,
   addTextNode, addImageNode, childDropPoint,
-  bindSelected, unbindSelected, toggleAllCollapsed,
+  toggleGroup, toggleAllCollapsed, connectOrDetach,
 } from './actions.js';
 
 const stage = document.getElementById('stage');
@@ -154,8 +155,15 @@ export function bindKeys() {
       if (e.shiftKey) redo(); else undo();
       return;
     }
+    if (mod && (e.key === 'r' || e.key === 'R')) {
+      // WebView2 默认把 Ctrl+R 当刷新；这里拦下来当作整理
+      e.preventDefault();
+      runTidySmart();
+      return;
+    }
     if (mod && ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].indexOf(e.key) >= 0) {
       e.preventDefault();
+      if (settings.mode === 'auto') return;   // 自动模式下位置由整理决定，不给手挪
       const step = e.shiftKey ? 1 : 10;
       const map = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] };
       const d = map[e.key];
@@ -176,8 +184,8 @@ export function bindKeys() {
     if (gKey === 'g' && Date.now() - gAt < 600) {
       if (e.key === 'g') { e.preventDefault(); clearPrefixes(); locateRoot(); return; }
       if (e.key === 'r') { e.preventDefault(); clearPrefixes(); const cur = selectedCard(); runTidy(cur ? cur.id : null); return; }
-      if (e.key === 'b') { e.preventDefault(); clearPrefixes(); bindSelected(); return; }
-      if (e.key === 'B') { e.preventDefault(); clearPrefixes(); unbindSelected(); return; }
+      if (e.key === 'b') { e.preventDefault(); clearPrefixes(); toggleGroup(); return; }
+      if (e.key === 'f') { e.preventDefault(); clearPrefixes(); connectOrDetach(); return; }
     }
 
     // ---- Shift+方向：从光标出发加选 ----
@@ -199,10 +207,10 @@ export function bindKeys() {
       case 'o': createSibling(); break;
       case 'Tab': createChild(); break;
       case 'x': case 'Delete': deleteSelected(); break;
-      case 'H': nudge(-10, 0); break;
-      case 'J': nudge(0, 10); break;
-      case 'K': nudge(0, -10); break;
-      case 'L': nudge(10, 0); break;
+      case 'H': if (settings.mode !== 'manual') break; nudge(-10, 0); break;
+      case 'J': if (settings.mode !== 'manual') break; nudge(0, 10); break;
+      case 'K': if (settings.mode !== 'manual') break; nudge(0, -10); break;
+      case 'L': if (settings.mode !== 'manual') break; nudge(10, 0); break;
       case '=': case '+': scaleSelected(1.1); break;
       case '-': case '_': scaleSelected(1 / 1.1); break;
       case 'u': undo(); break;
@@ -212,8 +220,7 @@ export function bindKeys() {
         break;
       }
       case 'G': locateNewest(); break;
-      case 'R': runTidy(null); break;
-      case 'f': fitAll(); break;
+      case 'R': runTidySmart(); break;
       case 'g': gKey = 'g'; gAt = Date.now(); break;
       default: handled = false;
     }
