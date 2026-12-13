@@ -106,6 +106,16 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 | 低 | 组框只能整体切换显示，不能只显示某一个 |
 | 低 | 打包警告 `.rsrc merge failure: multiple non-default manifests`，暂未影响运行 |
 
+
+## 下一步目标
+
+1, 加入"crtl+f"搜索节点的功能
+2, 大修原来的文本节点, 想办法创建一个能支持markdown文档的节点。
+3，侧边栏可以建立文件夹，并和data文件夹的格式同步
+4，手机端，平板鸿蒙端可读操作
+5，同步的探索
+
+
 ## 操作备忘
 
 - 启动：WebView2 用户数据目录单独放在 `%LOCALAPPDATA%\node-note\webview`（tauri.conf 的 `dataDirectory`），不再用 `%LOCALAPPDATA%\com.node.note`。原因：曾经用管理员运行会把旧目录标成高完整性级别，普通权限写不进去，表现是窗口一闪就退。启动日志写到 `%TEMP%\node-note-boot.log`，崩溃时先看它。
