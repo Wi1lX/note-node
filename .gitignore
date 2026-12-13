@@ -12,6 +12,7 @@ App/
 # backups
 v0.4/_backup/
 v0.5/_backup/
+v0.6/_backup/
 
 # temp & logs
 *.log

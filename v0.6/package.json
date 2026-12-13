@@ -1,0 +1,14 @@
+{
+  "name": "node-note",
+  "version": "0.6.0",
+  "private": true,
+  "type": "module",
+  "description": "节点笔记：无限画布 + 树形笔记",
+  "scripts": {
+    "dev": "node serve.mjs --open",
+    "smoke": "node tests/smoke.mjs",
+    "layout": "node tests/layout.mjs",
+    "importers": "node tests/importers.mjs",
+    "check": "node tests/server.mjs"
+  }
+}

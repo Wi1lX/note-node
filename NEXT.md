@@ -10,24 +10,25 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 
 | 路径 | 作用 |
 |---|---|
-| `v0.5/index.html` | 页面骨架 + 侧边栏 + 工具栏（只引入 `main.js`） |
-| `v0.5/style.css` | 全部样式 |
-| `v0.5/state.js` | 数据源：节点 / 连线 / 组 / 选中 / 视图 / 撤销栈 |
-| `v0.5/graph.js` | 树与组的结构算法（只读 state，不碰 DOM） |
-| `v0.5/measure.js` | 卡片高度的唯一来源 |
-| `v0.5/layout.js` | 一键整理，纯计算（不 import DOM / state） |
-| `v0.5/render.js` | 视图层：坐标换算、命中检测、卡片/组/连线渲染 |
-| `v0.5/io.js` | 存储（Tauri / localStorage）+ 系统提示 |
-| `v0.5/history.js` | 撤销/重做：差量事务，300 步 / 8MB 上限 |
-| `v0.5/actions.js` | 动作层：一次操作 = 改数据 + 重渲染 + 存盘 |
-| `v0.5/input.js` | 指针与键盘 |
-| `v0.5/settings.js` | 设置页：组框显示、整理布局（对齐列 / 紧凑） |
-| `v0.5/main.js` | 装配、侧边栏/工具栏动作、启动 |
-| `v0.5/dev.cmd` | **双击开发预览**：起服务 + 开浏览器，改完自动刷新 |
-| `v0.5/serve.mjs` | 本地静态服务（127.0.0.1:8790）+ 文件监听 + SSE 自动刷新 |
-| `v0.5/tests/smoke.mjs` | 冒烟测试，104 项，`node tests/smoke.mjs` |
-| `v0.5/tests/layout.mjs` | 布局专项，22 项，`node tests/layout.mjs` |
-| `v0.5/tests/server.mjs` | 预览服务器自检，9 项，`node tests/server.mjs` |
+| `v0.6/index.html` | 页面骨架 + 侧边栏 + 工具栏（只引入 `main.js`） |
+| `v0.6/style.css` | 全部样式 |
+| `v0.6/state.js` | 数据源：节点 / 连线 / 组 / 选中 / 视图 / 撤销栈 |
+| `v0.6/graph.js` | 树与组的结构算法（只读 state，不碰 DOM） |
+| `v0.6/measure.js` | 卡片高度的唯一来源 |
+| `v0.6/layout.js` | 一键整理，纯计算（不 import DOM / state） |
+| `v0.6/render.js` | 视图层：坐标换算、命中检测、卡片/组/连线渲染 |
+| `v0.6/io.js` | 存储（Tauri / localStorage）+ 系统提示 |
+| `v0.6/history.js` | 撤销/重做：差量事务，300 步 / 8MB 上限 |
+| `v0.6/actions.js` | 动作层：一次操作 = 改数据 + 重渲染 + 存盘 |
+| `v0.6/input.js` | 指针与键盘 |
+| `v0.6/settings.js` | 设置页：组框显示、整理布局（对齐列 / 紧凑） |
+| `v0.6/main.js` | 装配、侧边栏/工具栏动作、启动 |
+| `v0.6/dev.cmd` | **双击开发预览**：起服务 + 开浏览器，改完自动刷新 |
+| `v0.6/serve.mjs` | 本地静态服务（127.0.0.1:8790）+ 文件监听 + SSE 自动刷新 |
+| `v0.6/tests/smoke.mjs` | 冒烟测试，110 项，`node tests/smoke.mjs` |
+| `v0.6/tests/importers.mjs` | OPML 导入专项，13 项，`node tests/importers.mjs` |
+| `v0.6/tests/layout.mjs` | 布局专项，22 项，`node tests/layout.mjs` |
+| `v0.6/tests/server.mjs` | 预览服务器自检，9 项，`node tests/server.mjs` |
 | `desktop/src-tauri/src/main.rs` | Rust：文件读写、开窗口 |
 | `desktop/src-tauri/tauri.conf.json` | 窗口配置；前端指向 `../../v0.4` |
 | `desktop/src-tauri/icons/` | 图标 |
@@ -41,18 +42,18 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 
 ```powershell
 # 开发预览：双击这个文件，自动起服务 + 打开浏览器；改完自动刷新
-D:\Code\Practice\DSH_project\note-node\v0.5\dev.cmd
+D:\Code\Practice\DSH_project\note-node\v0.6\dev.cmd
 
 # 也可以手动起（端口 8790）
-cd D:\Code\Practice\DSH_project\note-node\v0.5
+cd D:\Code\Practice\DSH_project\note-node\v0.6
 node serve.mjs --open
 
 # 冒烟测试（Node 里跑，不需要浏览器）
-cd D:\Code\Practice\DSH_project\note-node\v0.5
+cd D:\Code\Practice\DSH_project\note-node\v0.6
 node tests/smoke.mjs
 
 # 预览服务器自检（静态服务 + 自动刷新）
-cd D:\Code\Practice\DSH_project\note-node\v0.5
+cd D:\Code\Practice\DSH_project\note-node\v0.6
 node tests/server.mjs
 
 # 编译并替换 App 里的 exe（不动数据）
@@ -63,7 +64,7 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 ```
 
 > 为什么预览要起服务：源码是 ES module（`import`），浏览器在 `file://` 下会拒绝加载模块脚本。
-> 所以 `v0.5/index.html` 双击打不开是**正常现象**，开发请用 `dev.cmd`。
+> 所以 `v0.6/index.html` 双击打不开是**正常现象**，开发请用 `dev.cmd`。
 > 打包成 exe 后不受影响（Tauri 用 http 协议喂文件）。
 
 ## 已实现（验收过）
@@ -73,6 +74,7 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 - 图片节点：等比缩放；**Tauri 下图片落盘到 `assets/`，JSON 只存路径**（png / jpg / gif / webp / bmp / ico / avif / svg 按原格式存，不转码）；打开旧画布时自动把内嵌 base64 迁移成文件（浏览器模式没文件系统，保持 dataURL）
 - 渲染：`applyPositions` 只写真正移动的卡片；连线按 `parent>child` 复用 SVG path、每帧最多重画一次
 - 粘贴：Ctrl+V 变成选中节点的子节点。图片 → 图片节点（原图、比例来自图片本身）；文字 → 整段进一个文字节点（多行不拆）；编辑文字时不拦截，交给浏览器
+- 导入：工具栏「导入」选 `.opml`（幕布导出）→ 解析成树 → 新建画布（先建文档标题根节点）→ 自动整理；备注并进正文，图片按幕布 CDN 链接建成图片节点（需联网）
 - 关系：绑定（建组时删组内父子、外部父级收拢到代表节点）、解绑、连父子、断开父子
 - 拖动：普通拖 = 换父级（含防环）；Ctrl+拖 = 自由移动；Ctrl+方向键 = 10px 微调
 - 折叠：`za` 在**「只展开一层」和「全部展开」之间来回切**（当前不是一层就先落回一层）；**右键双击节点**只切这一个；右上角 `+N` 角标；状态持久化
@@ -108,9 +110,16 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 
 - 键位：Esc 取消 · hjkl/方向键 导航 · Shift+方向 加选 · Enter/i 编辑 · Tab 建子 · o 建同级 · x 删 · H J K L 挪节点（仅手动模式）· u 撤销 · = - 缩放图片 · za 一层↔全展 · G 最新节点 · Ctrl+V 粘贴 · R / Ctrl+R 整理 · g r 整理选中 · gb 绑定/解绑切换 · c 连子 / d 断子 · gg 回根
 - 鼠标：右键拖平移 · 滚轮缩放 · 左键框选 · 右键双击节点 = 折叠该节点
-- 数据位置：`App/NodeNotesData/canvases/*.json`（纯文本，可手改；文件名是画布 id，显示名在 JSON 的 `name`）
+- 数据位置（v0.6 起，一画布一目录）：
+  ```
+  App/NodeNotesData/
+    canvases/<画布 id>/
+      canvas.json      ← 纯文本，可手改；显示名在 name 字段
+      assets/*.png     ← 这个画布自己的图片
+  ```
+  不再有多个画布共用的全局 assets。旧结构（扁平 `canvases/*.json` + 全局 `assets/`）在启动时自动迁移：先备份到 `_backup_migrate_<时间戳>/`，再按引用把图片分发到各画布目录，原全局目录改名 `_old_assets_<时间戳>/`。有图片找不到时不会移走全局目录。
 - 设置：`localStorage['node:settings']`（Tauri 的 WebView2 会自己持久化）
-- 备份：仓库 `v0.5/_backup/`
+- 备份：仓库 `v0.6/_backup/`
 
 ## Git
 
