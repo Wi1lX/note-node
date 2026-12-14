@@ -244,6 +244,13 @@ win.dispatch('pointermove', { clientX: 430, clientY: 340 });
 ok(dragCard.x === x0 + 30 && dragCard.y === y0 + 40, '拖动位移与鼠标一致', { dx: dragCard.x - x0, dy: dragCard.y - y0 });
 win.dispatch('pointerup', { clientX: 430, clientY: 340 });
 ok(selected.has(dragCard.id), '拖动后节点仍是选中态');
+// pointercancel（窗口失焦/系统取消）后不得继续粘着鼠标
+dragCard.el.dispatch('pointerdown', { button: 0, target: dragCard.el, clientX: 400, clientY: 300 });
+win.dispatch('pointermove', { clientX: 410, clientY: 310 });
+win.dispatch('pointercancel', {});
+const stuckX = dragCard.x, stuckY = dragCard.y;
+win.dispatch('pointermove', { clientX: 500, clientY: 500 });
+ok(dragCard.x === stuckX && dragCard.y === stuckY, 'pointercancel 后节点不再粘着鼠标', { x: dragCard.x, y: dragCard.y });
 S0.settings.mode = 'auto';
 
 console.log('\n[9] 连续 30 次移动 → 全部撤销');
@@ -734,6 +741,25 @@ actions.enterFocus(jTarget.id);
 ok(state.focusId === jTarget.id, '进入聚焦');
 actions.jumpToNode(jOther.id);
 ok(state.focusId === null && selected.has(jOther.id), '跳转到聚焦外的节点会先退出聚焦');
+
+console.log('\n[38] 拖动后再整理：节点 DOM 必须跟随数据位置');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const dRoot = actions.addTextNode(0, 0, 'DOM根', null);
+state.ROOT_ID = dRoot.id;
+const dKid = actions.addTextNode(300, 200, 'DOM子', dRoot);
+state.suppressHistory = false;
+actions.runTidy(null);
+S0.settings.mode = 'manual';
+dRoot.el.dispatch('pointerdown', { button: 0, target: dRoot.el, clientX: 0, clientY: 0 });
+win.dispatch('pointermove', { clientX: 30 / view.k, clientY: 40 / view.k });
+win.dispatch('pointerup', {});
+S0.settings.mode = 'auto';
+actions.runTidy(null);
+ok(dRoot.el.style.left === dRoot.x + 'px' && dRoot.el.style.top === dRoot.y + 'px',
+  '拖动后整理，节点 DOM 回到整理后的坐标', { dom: [dRoot.el.style.left, dRoot.el.style.top], data: [dRoot.x, dRoot.y] });
+ok(dKid.el.style.left === dKid.x + 'px' && dKid.el.style.top === dKid.y + 'px',
+  '子节点 DOM 同样跟随', { dom: [dKid.el.style.left, dKid.el.style.top], data: [dKid.x, dKid.y] });
 
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

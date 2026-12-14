@@ -14,6 +14,7 @@ import { scheduleSave, toast, renameCanvasFile, cancelScheduledSave, listAssets,
 import { tidyLayout } from './layout.js';
 import { settings } from './settings.js';
 import { withHistory, begin, end, undo as histUndo, redo as histRedo, configureHistory, assetRefs } from './history.js';
+import { capturePointer, releasePointer } from './pointer.js';
 
 const same = (a, b) => a === b;
 
@@ -538,6 +539,7 @@ export function attachDrag(el, card) {
     if (onCardClickForRelation(card)) { e.preventDefault(); return; }
     if (state.editingId === card.id && e.target.tagName === 'DIV' && card.body.contains(e.target)) return;
     if (state.editingId === card.id && card.body) card.body.blur();
+    if (e.target.closest && e.target.closest('a')) return;   // 点在链接上只触发跳转，不启动拖动
 
     if (e.shiftKey) { selected.has(card.id) ? selected.delete(card.id) : selected.add(card.id); }
     else if (!selected.has(card.id)) { selected.clear(); selected.add(card.id); }
@@ -548,11 +550,23 @@ export function attachDrag(el, card) {
     const set = affectedBy(card.id);
     const start = { x: e.clientX, y: e.clientY };
     const origin = new Map([...set].map(id => { const c = cardById(id); return [id, { x: c.x, y: c.y }]; }));
-    let moved = false, dragging = false, lastX = start.x, lastY = start.y;
+    const pointerId = e.pointerId;
+    let moved = false, dragging = false, lastX = start.x, lastY = start.y, ended = false;
     const prevZ = el.style.zIndex;
     el.style.zIndex = 9999;
 
+    function stopTracking() {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('blur', cancel);
+      el.removeEventListener('lostpointercapture', onLost);
+      releasePointer(el, pointerId);
+    }
     function move(ev) {
+      if (ended) return;
+      if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      if (ev.buttons === 0) { up(ev); return; }   // 松开事件丢失时兜底：鼠标键已全部抬起
       if (!moved && Math.abs(ev.clientX - start.x) + Math.abs(ev.clientY - start.y) < 4) return;
       if (!moved && freeMove) { begin('移动节点'); dragging = true; }
       moved = true; lastX = ev.clientX; lastY = ev.clientY;
@@ -567,18 +581,33 @@ export function attachDrag(el, card) {
       for (const g of groups) positionGroup(g);
       redrawEdges();
     }
-    function up() {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
+    function finish(cancelled) {
+      if (ended) return;
+      ended = true;
+      stopTracking();
       el.style.zIndex = prevZ;
       if (dragging) { end(); dragging = false; }
-      if (!moved || freeMove) return;
+      if (cancelled || !moved || freeMove) return;
       const exclude = new Set([card.id, ...descendantsOf(card.id)]);
       let target = cardAtPoint(lastX, lastY, exclude) || nearestCard(lastX, lastY, exclude, 90).card;
       if (target) reparent(card.id, target.id);
     }
+    function up(ev) {
+      if (pointerId != null && ev && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      finish(false);
+    }
+    function cancel(ev) {
+      if (pointerId != null && ev && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      finish(true);
+    }
+    function onLost(ev) { if (ev.pointerId === pointerId) finish(true); }
+
+    capturePointer(el, pointerId);
+    el.addEventListener('lostpointercapture', onLost);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('blur', cancel);
   });
 
   el.addEventListener('dblclick', () => {
@@ -635,23 +664,40 @@ export function attachResize(el, card) {
     if (!isImg) card.wManual = true;         // 手动调宽后，从此不再自动拓宽
     const startX = e.clientX, startW = el.offsetWidth;
     const img = isImg ? el.querySelector('img') : null;
+    const pointerId = e.pointerId;
+    let ended = false;
+    function stopTracking() {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+      window.removeEventListener('blur', up);
+      releasePointer(grip, pointerId);
+    }
     function move(ev) {
+      if (ended) return;
+      if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      if (ev.buttons === 0) { up(ev); return; }
       const w = Math.max(isImg ? 40 : ONE_CHAR_WIDTH, Math.round(startW + (ev.clientX - startX) / view.k));
       card.w = w;
       el.style.width = w + 'px';
       if (img) img.style.height = Math.round(w / (card.ratio || 1)) + 'px';   // 文字节点高度自动
     }
-    function up() {
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
+    function up(ev) {
+      if (ended) return;
+      if (pointerId != null && ev && ev.pointerId != null && ev.pointerId !== pointerId) return;
+      ended = true;
+      stopTracking();
       autoTidy();
       ensureVisible(card);
       for (const g of groups) positionGroup(g);
       redrawEdges(); scheduleSave();
       end();
     }
+    capturePointer(grip, pointerId);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    window.addEventListener('blur', up);
   });
   el.appendChild(grip);
 }

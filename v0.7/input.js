@@ -2,8 +2,9 @@
 import { cards, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
 import { settings } from './settings.js';
-import { saveAsset, toPngDataUrl, toast } from './io.js';
+import { saveAsset, toPngDataUrl, toast, tauriCmd, doSave } from './io.js';
 import { openSearch } from './search.js';
+import { capturePointer, releasePointer } from './pointer.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus, selectOnly, selectedCard,
   startEditing, locateRoot, locateNewest, ensureVisible, centerOnCard,
@@ -52,9 +53,22 @@ export function startMarquee(e) {
   document.body.appendChild(marqueeEl);
   const sx = e.clientX, sy = e.clientY;
   const w0 = screenToWorld(sx, sy);
+  const pointerId = e.pointerId;
   let moved = false;
+  let ended = false;
+
+  function stopTracking() {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    window.removeEventListener('pointercancel', up);
+    window.removeEventListener('blur', up);
+    releasePointer(stage, pointerId);
+  }
 
   function move(ev) {
+    if (ended) return;
+    if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+    if (ev.buttons === 0) { up(ev); return; }
     if (!moved && Math.abs(ev.clientX - sx) + Math.abs(ev.clientY - sy) < 4) return;
     moved = true;
     marqueeEl.style.left = Math.min(sx, ev.clientX) + 'px';
@@ -72,24 +86,40 @@ export function startMarquee(e) {
     }
     updateStatus();
   }
-  function up() {
-    window.removeEventListener('pointermove', move);
-    window.removeEventListener('pointerup', up);
+  function up(ev) {
+    if (ended) return;
+    if (pointerId != null && ev && ev.pointerId != null && ev.pointerId !== pointerId) return;
+    ended = true;
+    stopTracking();
     if (marqueeEl) { marqueeEl.remove(); marqueeEl = null; }
     if (!moved) { selected.clear(); refreshSelection(); updateStatus(); }
   }
+  capturePointer(stage, pointerId);
   window.addEventListener('pointermove', move);
   window.addEventListener('pointerup', up);
+  window.addEventListener('pointercancel', up);
+  window.addEventListener('blur', up);
 }
 
 // ================= 画布指针 =================
 export function bindStage() {
   stage.addEventListener('contextmenu', e => e.preventDefault());
 
-  // 节点内部链接：[[标题]] / [文字](node:123)，点击后选中并居中目标节点
+  // 链接点击：节点内部链接跳转；外部 http/https/mailto 交给系统浏览器
   document.body.addEventListener('click', e => {
-    const a = e.target && e.target.closest ? e.target.closest('a.node-link') : null;
+    const a = e.target && e.target.closest ? e.target.closest('a') : null;
     if (!a) return;
+    if (!a.classList.contains('node-link')) {
+      const href = a.getAttribute('href') || '';
+      if (/^(https?:|mailto:)/i.test(href)) {
+        e.preventDefault();
+        if (window.__TAURI__) tauriCmd('open_url', { url: href }).catch(err => toast('打开链接失败：' + err));
+        else window.open(href, '_blank', 'noopener');
+      } else {
+        e.preventDefault();
+      }
+      return;
+    }
     e.preventDefault();
     let target = null;
     const idAttr = a.getAttribute('data-node');
@@ -122,14 +152,33 @@ export function bindStage() {
     if (e.button === 1 || e.button === 2) {
       stage.classList.add('panning');
       const sx = e.clientX, sy = e.clientY, vx = view.x, vy = view.y;
-      const move = ev => { view.x = vx + ev.clientX - sx; view.y = vy + ev.clientY - sy; applyView(); };
-      const up = () => {
-        stage.classList.remove('panning');
+      const pointerId = e.pointerId;
+      let ended = false;
+      function stopTracking() {
         window.removeEventListener('pointermove', move);
         window.removeEventListener('pointerup', up);
-      };
+        window.removeEventListener('pointercancel', up);
+        window.removeEventListener('blur', up);
+        releasePointer(stage, pointerId);
+      }
+      function move(ev) {
+        if (ended) return;
+        if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
+        if (ev.buttons === 0) { up(ev); return; }
+        view.x = vx + ev.clientX - sx; view.y = vy + ev.clientY - sy; applyView();
+      }
+      function up(ev) {
+        if (ended) return;
+        if (pointerId != null && ev && ev.pointerId != null && ev.pointerId !== pointerId) return;
+        ended = true;
+        stopTracking();
+        stage.classList.remove('panning');
+      }
+      capturePointer(stage, pointerId);
       window.addEventListener('pointermove', move);
       window.addEventListener('pointerup', up);
+      window.addEventListener('pointercancel', up);
+      window.addEventListener('blur', up);
     }
   });
 
@@ -186,14 +235,30 @@ const KEYMAP = {
 
 export function bindKeys() {
   window.addEventListener('keydown', e => {
-    if (state.mode === 'edit') return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (state.mode === 'edit') {
+      // 编辑态下仍然响应保存/搜索/结束编辑；其余快捷键交给 contentEditable 原生处理
+      if (mod && (e.key === 's' || e.key === 'S')) {
+        e.preventDefault();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        doSave();
+      } else if (mod && (e.key === 'f' || e.key === 'F')) {
+        e.preventDefault();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+        openSearch();
+      } else if (mod && e.key === 'Enter') {
+        e.preventDefault();
+        if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
+      }
+      return;
+    }
     if (document.body.classList.contains('settings-open')) return;
     if (document.body.classList.contains('editor-open')) return;
     if (e.target && e.target.tagName === 'INPUT') return;
 
-    const mod = e.ctrlKey || e.metaKey;
     if (mod && (e.key === 'z' || e.key === 'Z')) { e.preventDefault(); return e.shiftKey ? redo() : undo(); }
     if (mod && (e.key === 'r' || e.key === 'R')) { e.preventDefault(); return runTidySmart(); }   // 拦掉 WebView2 刷新
+    if (mod && (e.key === 's' || e.key === 'S')) { e.preventDefault(); doSave(); return; }
     if (mod && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
       e.preventDefault();
       if (settings.mode === 'auto') return;

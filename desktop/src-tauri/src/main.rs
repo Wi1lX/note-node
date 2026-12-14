@@ -465,6 +465,44 @@ fn load_asset(id: String, name: String) -> Result<String, String> {
     Ok(format!("data:{};base64,{}", mime, b64))
 }
 
+/// 读取任意本地图片的绝对路径，返回 dataURL。供 Markdown 里的本地图片使用。
+#[tauri::command]
+fn load_image_path(path: String) -> Result<String, String> {
+    use base64::Engine as _;
+    let p = PathBuf::from(path.trim());
+    if !p.is_absolute() {
+        return Err("需要绝对路径".into());
+    }
+    if !p.is_file() {
+        return Err("图片文件不存在".into());
+    }
+    let meta = fs::metadata(&p).map_err(|e| e.to_string())?;
+    if meta.len() > 64 * 1024 * 1024 {
+        return Err("图片过大（超过 64MB）".into());
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "avif" => "image/avif",
+        "tif" | "tiff" => "image/tiff",
+        "apng" => "image/apng",
+        _ => return Err("不支持的图片类型".into()),
+    };
+    let bytes = fs::read(&p).map_err(|e| e.to_string())?;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    Ok(format!("data:{};base64,{}", mime, b64))
+}
+
 #[tauri::command]
 fn list_assets(id: String) -> Result<Vec<String>, String> {
     let dir = assets_dir(&id)?;
@@ -606,6 +644,70 @@ fn open_vault() -> Result<(), String> {
         .spawn()
         .map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// 用系统默认浏览器/邮件客户端打开外部链接。只允许 http/https/mailto。
+#[tauri::command]
+fn open_url(url: String) -> Result<(), String> {
+    let u = url.trim().to_string();
+    let lower = u.to_ascii_lowercase();
+    if !(lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:")) {
+        return Err("不支持的链接".into());
+    }
+    if u.chars().any(|c| c.is_control()) {
+        return Err("链接包含非法字符".into());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::os::windows::ffi::OsStrExt;
+
+        #[link(name = "shell32")]
+        extern "system" {
+            fn ShellExecuteW(
+                hwnd: *mut c_void,
+                lpoperation: *const u16,
+                lpfile: *const u16,
+                lpparameters: *const u16,
+                lpdirectory: *const u16,
+                nshowcmd: i32,
+            ) -> *mut c_void;
+        }
+
+        let wide = |s: &str| -> Vec<u16> {
+            std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        };
+        let verb = wide("open");
+        let target = wide(&u);
+        // ShellExecuteW 直接调用系统外壳，不依赖额外的 helper 进程；
+        // 返回值 <= 32 表示失败（> 32 为成功）。
+        let result = unsafe {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb.as_ptr(),
+                target.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                1,
+            )
+        };
+        if (result as isize) <= 32 {
+            return Err(format!("无法打开链接（错误码 {}）", result as isize));
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open").arg(&u).spawn().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::process::Command::new("xdg-open").arg(&u).spawn().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[allow(unreachable_code)]
+    Err("当前系统不支持打开链接".into())
 }
 
 /// 启动日志：优先写到 exe 旁边（便携目录一定可写），退而求其次写 %TEMP%。
@@ -778,6 +880,7 @@ fn main() {
             rename_canvas,
             save_asset,
             load_asset,
+            load_image_path,
             list_assets,
             delete_asset,
             rename_asset,
@@ -786,7 +889,8 @@ fn main() {
             delete_node_file,
             list_node_files,
             write_canvas_file,
-            open_vault
+            open_vault,
+            open_url
         ])
         .run(tauri::generate_context!());
 

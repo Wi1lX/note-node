@@ -1,30 +1,67 @@
 // 轻量 Markdown 渲染器：纯函数，输出安全 HTML。
-// 支持：标题、段落、换行、加粗/斜体/删除线、行内代码、代码块、引用、列表、分割线、表格、链接、图片。
+// 支持：标题、段落、换行、加粗/斜体/删除线、行内代码、代码块、引用、列表、分割线、表格、链接、图片、自动链接、数学公式占位、mermaid 代码块。
 // 不认识的语法原样输出，绝不吞字。
 
 const esc = s => String(s == null ? '' : s)
   .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+// 传入的 u 已经过 esc()，这里只做协议/路径校验，不再二次转义。
 const safeUrl = u => {
   const s = String(u || '').trim();
-  if (/^(https?:|mailto:|data:image\/)/i.test(s)) return esc(s);
-  if (/^[a-z0-9._\-\/]+\.(png|jpe?g|gif|webp|svg|avif)$/i.test(s)) return esc(s);
+  if (/^(https?:|mailto:|data:image\/)/i.test(s)) return s;
+  if (/^[a-z][a-z0-9+.-]+:/i.test(s)) return '#';   // 拒绝 javascript: 等协议（单字母盘符如 C: 不算协议）
+  if (/\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)(\?.*)?$/i.test(s)) return s;
   return '#';
 };
 
-function inline(s) {
+const isLocalImage = s => !/^[a-z][a-z0-9+.-]+:/i.test(s) && /\.(png|jpe?g|gif|webp|svg|avif|bmp|ico)(\?.*)?$/i.test(s);
+
+// 清理链接/图片目的地：允许 <有空格路径>、整段用引号包起来、以及常见的 "标题" 结尾。
+// 这里的 d 已经过 esc()，所以双引号表现为 &quot;。
+const cleanDest = d => {
+  let x = String(d == null ? '' : d).trim();
+  const q = /^(?:&quot;|["'])(.*?)(?:&quot;|["'])/.exec(x);
+  if (q) return q[1].trim();
+  x = x.replace(/\s+(?:&quot;|["'])[^\n]*?(?:&quot;|["'])\s*$/, '');
+  return x.trim();
+};
+
+function inline(raw) {
+  let s = String(raw == null ? '' : raw);
+  const holes = [];
+  const hole = html => '\u0000' + (holes.push(html) - 1) + '\u0000';
+
+  // 行内代码先保护（内容转义后放进占位符）
+  s = s.replace(/`([^`]+)`/g, (_, c) => hole('<code>' + esc(c) + '</code>'));
+  // 少量安全内联 HTML 标签原样保留（与官方 Markdown 一致），其它 HTML 仍会被转义
+  s = s.replace(/<\/?(?:em|strong|b|i|u|s|del|mark|sub|sup|kbd|br)\s*\/?>/gi, m => hole(m));
   s = esc(s);
-  const codes = [];
-  s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+
+  // 数学公式抬头占位符保护，后面的 Markdown 规则不会改坏它们（此时内容已转义）
+  s = s.replace(/\$\$([^$\n]+?)\$\$/g, (_, m) => hole(`<span class="math-inline math-display" data-math="${m}"></span>`));
+  s = s.replace(/\$([^\s$](?:[^$\n]*?[^\s$])?)\$/g, (_, m) => hole(`<span class="math-inline" data-math="${m}"></span>`));
+
   // 节点链接：[[标题]] 与 [文字](node:123)（应用内跳转，不带 target）
   s = s.replace(/\[\[([^\]]+)\]\]/g, (_, t) => `<a href="#" class="node-link" data-node-title="${t}">${t}</a>`);
   s = s.replace(/\[([^\]]+)\]\(node:(\d+)\)/g, (_, t, id) => `<a href="#" class="node-link" data-node="${id}">${t}</a>`);
-  s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => `<img alt="${alt}" src="${safeUrl(src)}">`);
-  s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => `<a href="${safeUrl(u)}" target="_blank" rel="noopener">${t}</a>`);
+  // 自动链接：<https://...> / <mailto:...> / <邮箱>
+  s = s.replace(/&lt;((?:https?:\/\/|mailto:)[^\s]+?)&gt;/gi, (_, u) => `<a href="${u}" target="_blank" rel="noopener">${u}</a>`);
+  s = s.replace(/&lt;([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})&gt;/g, (_, u) => `<a href="mailto:${u}" target="_blank" rel="noopener">${u}</a>`);
+  // 图片：远程/内嵌直接给 src；本地文件交给渲染后的增强层通过 loadAsset 读取
+  s = s.replace(/!\[([^\]]*)\]\(\s*(?:&lt;([^\n]+?)&gt;|<([^>\n]+)>|([^\n]+?))\s*\)/g, (_, alt, escAngle, rawAngle, plain) => {
+    const src = cleanDest(escAngle != null ? escAngle : rawAngle != null ? rawAngle : plain);
+    if (/^(https?:|data:image\/)/i.test(src)) return `<img alt="${alt}" src="${src}">`;
+    if (isLocalImage(src)) return `<img alt="${alt}" class="md-img" data-asset="${src}">`;
+    return `<img alt="${alt}">`;
+  });
+  s = s.replace(/\[([^\]]+)\]\(\s*(?:&lt;([^\n]+?)&gt;|<([^>\n]+)>|([^\n]+?))\s*\)/g, (_, t, escAngle, rawAngle, plain) => {
+    const u = cleanDest(escAngle != null ? escAngle : rawAngle != null ? rawAngle : plain);
+    return `<a href="${safeUrl(u)}" target="_blank" rel="noopener">${t}</a>`;
+  });
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   s = s.replace(/\*([^*]+)\*/g, '<em>$1</em>');
   s = s.replace(/~~([^~]+)~~/g, '<del>$1</del>');
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => '<code>' + codes[+i] + '</code>');
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => holes[+i]);
 }
 
 export function renderMarkdown(src) {
@@ -35,19 +72,43 @@ export function renderMarkdown(src) {
   const isBlockStart = line =>
     /^\s*```/.test(line) || /^#{1,6}\s/.test(line) || /^\s*>\s?/.test(line) ||
     /^\s*([-*+]|\d+\.)\s+/.test(line) || /^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line) ||
-    /^\s*\|.*\|\s*$/.test(line);
+    /^\s*\|.*\|\s*$/.test(line) || /^\s*\$\$/.test(line);
 
   while (i < lines.length) {
     const line = lines[i];
 
+    // 块级数学公式 $$ ... $$
+    if (/^\s*\$\$/.test(line)) {
+      const rest = line.replace(/^\s*\$\$/, '');
+      const buf = [];
+      const same = /^(.*?)\$\$\s*$/.exec(rest);
+      if (same) {
+        out.push(`<div class="math-block" data-math="${esc(same[1].trim())}"></div>`);
+        i++;
+        continue;
+      }
+      if (rest.trim()) buf.push(rest);
+      i++;
+      while (i < lines.length) {
+        const l = lines[i++];
+        const end = /^(.*?)\$\$\s*$/.exec(l);
+        if (end) { if (end[1].trim()) buf.push(end[1]); break; }
+        buf.push(l);
+      }
+      out.push(`<div class="math-block" data-math="${esc(buf.join('\n').trim())}"></div>`);
+      continue;
+    }
+
     // 代码块
     const fence = /^\s*```(.*)$/.exec(line);
     if (fence) {
+      const info = fence[1].trim();
       const buf = [];
       i++;
       while (i < lines.length && !/^\s*```/.test(lines[i])) buf.push(lines[i++]);
       if (i < lines.length) i++;
-      out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>');
+      const cls = /^mermaid\b/i.test(info) ? ' class="language-mermaid"' : '';
+      out.push('<pre><code' + cls + '>' + esc(buf.join('\n')) + '</code></pre>');
       continue;
     }
     if (!line.trim()) { i++; continue; }

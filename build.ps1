@@ -1,4 +1,4 @@
-﻿# 一键「编译 + 更新程序」，不会碰数据
+# 一键「编译 + 更新程序」，不会碰数据
 # 用法：双击 build.cmd（推荐），或在本目录运行 build.ps1
 $ErrorActionPreference = "Stop"
 
@@ -7,12 +7,12 @@ $env:CARGO_HOME  = "D:\DevTools\rust\cargo"
 $env:PATH = "D:\DevTools\mingw64\bin;D:\DevTools\rust\cargo\bin;$env:PATH"
 
 $src = "D:\Code\Practice\DSH_project\note-node\desktop\src-tauri"
-$rel = Join-Path $src "target\release"
+$rel = Join-Path $src "target\x86_64-pc-windows-gnu\release"
 $app = "D:\Code\Practice\DSH_project\note-node\App"
 
 Write-Host "编译中…" -ForegroundColor Cyan
 Push-Location $src
-& cargo build --release
+& cargo +stable-x86_64-pc-windows-gnu build --release --target x86_64-pc-windows-gnu
 $code = $LASTEXITCODE
 Pop-Location
 if ($code -ne 0) {

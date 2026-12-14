@@ -2,6 +2,7 @@
 import { cards, links, groups, selected, view, state, cardById } from './state.js';
 import { cardHeight, AUTO_WIDTH_MAX, ONE_CHAR_WIDTH } from './measure.js';
 import { renderMarkdown } from './markdown.js';
+import { enhanceMarkdown } from './md-enhance.js';
 import { descendantsOf, hiddenSet, childLinkOf } from './graph.js';
 import { scheduleSave, loadAsset } from './io.js';
 import { withHistory } from './history.js';
@@ -117,6 +118,7 @@ export function renderText(card) {
   const body = document.createElement('div');
   body.className = 'body-text';
   body.innerHTML = renderMarkdown(card.text || '');
+  enhanceMarkdown(body);
   body.contentEditable = 'false';
   el.appendChild(body);
   card.body = body;
@@ -124,8 +126,13 @@ export function renderText(card) {
   body.addEventListener('keydown', e => {
     if (state.editingId !== card.id) return;
     e.stopPropagation();
-    if (e.key === 'Escape') { e.preventDefault(); body.blur(); }
-    else if (e.key === 'Tab' && !e.isComposing) { e.preventDefault(); document.execCommand('insertText', false, '  '); }
+    if (e.key === 'Escape') { e.preventDefault(); body.blur(); return; }
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === 'b' || k === 'i' || k === 'e' || k === 'k') { e.preventDefault(); wrapMarkdownSelection(body, k); return; }
+      if (e.key === 'Enter') { e.preventDefault(); body.blur(); return; }
+    }
+    if (e.key === 'Tab' && !e.isComposing) { e.preventDefault(); document.execCommand('insertText', false, '  '); }
   });
 
   // 边打字边按内容调宽（条件：从未手动调宽 且 宽度未超过 30 字），不用等退出编辑
@@ -138,9 +145,40 @@ export function renderText(card) {
   requestAnimationFrame(redrawEdges);
 }
 
+/** 编辑态下的 Markdown 格式快捷键：Ctrl/⌘+B/I/E(行内代码)/K(链接)。 */
+function wrapMarkdownSelection(body, key) {
+  const sel = window.getSelection();
+  if (!sel || !sel.rangeCount) return false;
+  const range = sel.getRangeAt(0);
+  if (!body.contains(range.commonAncestorContainer)) return false;
+  const specs = {
+    b: { before: '**', after: '**', select: 'text' },
+    i: { before: '*', after: '*', select: 'text' },
+    e: { before: '`', after: '`', select: 'text' },
+    k: { before: '[', after: '](url)', select: 'url' },
+  };
+  const spec = specs[key];
+  if (!spec) return false;
+  const text = range.toString();
+  document.execCommand('insertText', false, spec.before + text + spec.after);
+  const s = window.getSelection();
+  if (!s || !s.rangeCount || typeof s.modify !== 'function') return true;
+  if (spec.select === 'url') {
+    for (let i = 0; i < 4; i++) s.modify('move', 'backward', 'character');
+    for (let i = 0; i < 3; i++) s.modify('extend', 'forward', 'character');
+  } else {
+    for (let i = 0; i < spec.after.length; i++) s.modify('move', 'backward', 'character');
+    if (text) for (let i = 0; i < text.length; i++) s.modify('extend', 'backward', 'character');
+  }
+  return true;
+}
+
 /** 把 Markdown 源码重新渲染进卡片正文（编辑结束 / 撤销重做时用）。 */
 export function refreshTextBody(card) {
-  if (card && card.body) card.body.innerHTML = renderMarkdown(card.text || '');
+  if (card && card.body) {
+    card.body.innerHTML = renderMarkdown(card.text || '');
+    enhanceMarkdown(card.body);
+  }
 }
 
 export function renderImage(card) {
@@ -168,8 +206,7 @@ export function renderImage(card) {
 /** 把数据层 x/y 刷到屏幕；只写真正变了的卡片。 */
 export function applyPositions() {
   for (const c of cards) {
-    if (!c.el || (c._px === c.x && c._py === c.y)) continue;
-    c._px = c.x; c._py = c.y;
+    if (!c.el) continue;
     c.el.style.left = c.x + 'px';
     c.el.style.top = c.y + 'px';
   }
@@ -361,6 +398,7 @@ export function startEditing(card) {
       card.body.contentEditable = 'false';
       if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
       card.body.innerHTML = renderMarkdown(card.text || '');
+      enhanceMarkdown(card.body);
       refreshVisibility(); redrawEdges();
       ensureVisible(card);
       scheduleSave();

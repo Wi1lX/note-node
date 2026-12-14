@@ -40,7 +40,7 @@ body { background:var(--bg); color:var(--ink); font:15px/1.6 "Microsoft YaHei", 
 /* 文本节点：宽度是固定值（可拖拽），高度随内容自动增长 */
 .card-text { min-height:44px; }
 .card-text .body-text { padding:10px 14px; overflow-wrap:anywhere; line-height:1.6;
-  font:inherit; outline:none; cursor:default; }
+  font:inherit; outline:none; cursor:default; white-space:pre-wrap; tab-size:4; }
 .card-text .body-text:empty { min-width:1.6em; min-height:1.6em; }
 .card-text .body-text:empty::before { content:'\200b'; }
 .card-text.editing .body-text { cursor:text; background:#0e131c; border-radius:8px; white-space:pre-wrap; }
@@ -64,6 +64,17 @@ body { background:var(--bg); color:var(--ink); font:15px/1.6 "Microsoft YaHei", 
 .body-text th { background:#202838; }
 .body-text a { color:#8fb0ff; }
 .body-text img { max-width:100%; display:block; margin:6px 0; border-radius:6px; }
+.body-text img.md-img[data-asset]:not([src]) { display:none; }
+.body-text img.md-img.md-img-error:not([src]) { display:inline-block; padding:4px 8px;
+  border:1px dashed #4a5570; color:#8fa1bd; font-size:12px; border-radius:6px; }
+
+/* 数学公式与 Mermaid 图表（KaTeX/Mermaid 按需加载） */
+.body-text .math-block { margin:6px 0; overflow-x:auto; overflow-y:hidden; text-align:center; }
+.body-text .math-block, .body-text .math-inline, .body-text .katex, .body-text .mermaid-diagram { white-space:normal; }
+.body-text .math-error { color:#ff9a9a; font-family:monospace; white-space:pre-wrap; }
+.body-text .mermaid-diagram { margin:6px 0; overflow-x:auto; }
+.body-text .mermaid-diagram svg { max-width:100%; height:auto; display:block; margin:0 auto; }
+.body-text pre.mermaid-error { color:#ffb4b4; }
 
 /* 图片节点 */
 .card-image { display:flex; flex-direction:column; overflow:hidden; }
