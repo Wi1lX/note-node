@@ -1,41 +1,20 @@
-// 撤销 / 重做：差量事务（不是整画布快照）。
-//
-// 一次操作 = 一个事务：
-//   begin(label) → 改数据 → end() 时把「这次到底变了什么」diff 出来存下。
-// 存的是变化量（改了哪几张卡的哪几个字段、加了/删了哪些卡、连线/组的差别），
-// 不是整张画布的 JSON —— 所以几百步也只占几十 KB 的堆内存。
-//
-// 注意：这里的“栈”是堆上的数组，不是函数调用栈；栈深度和步数没有关系。
-
+// 撤销 / 重做：差量事务。一次操作 begin → 改数据 → end 时 diff 出变化量。
+// 存的是「哪几张卡的哪几个字段、增删了哪些卡、连线/组的差别」，不是整画布快照。
 import { cards, links, groups, selected, state } from './state.js';
 
 const FIELDS = ['type', 'x', 'y', 'w', 'text', 'src', 'ratio', 'collapsed'];
+export const MAX_STEPS = 300;
+export const MAX_BYTES = 8 * 1024 * 1024;
 
-export const MAX_STEPS = 300;               // 步数上限
-export const MAX_BYTES = 8 * 1024 * 1024;   // 估算内存上限（8MB）
+let undoStack = [], redoStack = [], bytes = 0, tx = null, depth = 0;
 
-let undoStack = [];
-let redoStack = [];
-let bytes = 0;
-let tx = null;
-let depth = 0;
-
-// 渲染钩子由 actions.js 注入，避免 history → actions 的循环依赖
-const hooks = {
-  mount() {},        // 把一张卡挂到画布上（含拖动/缩放绑定）
-  unmount() {},      // 把一张卡从画布上摘掉
-  sync() {},         // 把改过的字段刷到 DOM
-  after() {},        // 收尾：可见性、连线、组框、状态栏
-};
+// 渲染钩子由 actions.js 注入，避免 history → actions 循环依赖
+const hooks = { mount() {}, unmount() {}, sync() {}, after() {} };
 export function configureHistory(h) { Object.assign(hooks, h); }
 
-function snapCard(c) {
-  const o = { id: c.id };
-  for (const f of FIELDS) o[f] = c[f];
-  return o;
-}
-function snapLinks() { return links.map(l => ({ parent: l.parent, child: l.child })); }
-function snapGroups() { return groups.map(g => ({ id: g.id, members: g.members.slice() })); }
+const snapCard = c => { const o = { id: c.id }; for (const f of FIELDS) o[f] = c[f]; return o; };
+const snapLinks = () => links.map(l => ({ parent: l.parent, child: l.child }));
+const snapGroups = () => groups.map(g => ({ id: g.id, members: g.members.slice() }));
 
 function preImage() {
   const map = new Map();
@@ -45,15 +24,14 @@ function preImage() {
 
 export function begin(label) {
   depth++;
-  if (depth > 1) return;                    // 嵌套操作只记外层
+  if (depth > 1) return;                  // 嵌套只记外层
   tx = state.suppressHistory ? { disabled: true } : { label, pre: preImage() };
 }
 
 export function end() {
   depth = Math.max(0, depth - 1);
   if (depth > 0) return;
-  const t = tx;
-  tx = null;
+  const t = tx; tx = null;
   if (!t || t.disabled) return;
   const patch = diff(t.pre);
   if (!patch) return;
@@ -65,7 +43,6 @@ export function end() {
   redoStack.length = 0;
 }
 
-/** 包一层：begin → fn → end，异常也不会漏掉 end。 */
 export function withHistory(label, fn) {
   begin(label);
   try { return fn(); } finally { end(); }
@@ -78,31 +55,22 @@ function diff(pre) {
   const changed = [];
   for (const [id, after] of now) {
     const before = pre.map.get(id);
-    if (!before) continue;
-    if (!FIELDS.some(f => before[f] !== after[f])) continue;
+    if (!before || !FIELDS.some(f => before[f] !== after[f])) continue;
     const b = {}, a = {};
     for (const f of FIELDS) { b[f] = before[f]; a[f] = after[f]; }
     changed.push({ id, before: b, after: a });
   }
+  const added = cards.map((c, index) => ({ index, card: snapCard(c) })).filter(o => !pre.map.has(o.card.id));
+  const removed = pre.order.map((id, index) => ({ id, index }))
+    .filter(o => !now.has(o.id)).map(o => ({ index: o.index, card: pre.map.get(o.id) }));
 
-  const added = [];
-  cards.forEach((c, index) => { if (!pre.map.has(c.id)) added.push({ index, card: snapCard(c) }); });
-
-  const removed = [];
-  pre.order.forEach((id, index) => {
-    if (!now.has(id)) removed.push({ index, card: pre.map.get(id) });
-  });
-
-  const nowLinks = snapLinks();
-  const nowGroups = snapGroups();
+  const nowLinks = snapLinks(), nowGroups = snapGroups();
   const linksChanged = JSON.stringify(pre.links) !== JSON.stringify(nowLinks);
   const groupsChanged = JSON.stringify(pre.groups) !== JSON.stringify(nowGroups);
-
   if (!changed.length && !added.length && !removed.length && !linksChanged && !groupsChanged) return null;
 
   const patch = {
-    label: '',
-    changed, added, removed,
+    label: '', changed, added, removed,
     linksBefore: linksChanged ? pre.links : null,
     linksAfter: linksChanged ? nowLinks : null,
     groupsBefore: groupsChanged ? pre.groups : null,
@@ -138,17 +106,13 @@ function apply(patch, dir) {
     }
 
     const linkSet = dir === 'before' ? patch.linksBefore : patch.linksAfter;
-    if (linkSet) {
-      links.length = 0;
-      for (const l of linkSet) links.push({ parent: l.parent, child: l.child });
-    }
+    if (linkSet) { links.length = 0; for (const l of linkSet) links.push({ parent: l.parent, child: l.child }); }
     const groupSet = dir === 'before' ? patch.groupsBefore : patch.groupsAfter;
     if (groupSet) {
       for (const g of groups) if (g.el) g.el.remove();
       groups.length = 0;
       for (const g of groupSet) groups.push({ id: g.id, members: g.members.slice() });
     }
-
     for (const id of [...selected]) if (!cards.some(c => c.id === id)) selected.delete(id);
     hooks.after();
   } finally {
@@ -156,10 +120,10 @@ function apply(patch, dir) {
   }
 }
 
-export function canUndo() { return undoStack.length > 0; }
-export function canRedo() { return redoStack.length > 0; }
-export function undoDepth() { return undoStack.length; }
-export function memoryBytes() { return bytes; }
+export const canUndo = () => undoStack.length > 0;
+export const canRedo = () => redoStack.length > 0;
+export const undoDepth = () => undoStack.length;
+export const memoryBytes = () => bytes;
 
 export function undo() {
   const patch = undoStack.pop();
@@ -178,7 +142,5 @@ export function redo() {
 }
 
 export function clearHistory() {
-  undoStack = [];
-  redoStack = [];
-  bytes = 0;
+  undoStack = []; redoStack = []; bytes = 0;
 }

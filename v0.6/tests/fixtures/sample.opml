@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<opml version="2.0">
+  <head><title>测试大纲</title></head>
+  <body>
+    <outline text="根" _mubu_text="%3Cspan%3E%E6%A0%B9%3C/span%3E">
+      <outline text="子 A" _note="备注一" _mubu_note="%3Cspan%3E%E5%A4%87%E6%B3%A8%E4%B8%80%3C/span%3E"/>
+      <outline text="子 B" _mubu_text="%3Cspan%3E%E5%AD%90B%3C/span%3E">
+        <outline text="" _mubu_images="%5B%7B%22uri%22%3A%22https%3A%2F%2Fx%2Fy.png%22%2C%22ow%22%3A2%2C%22oh%22%3A1%2C%22w%22%3A300%7D%5D"/>
+      </outline>
+      <outline text="两行&#10;文字"/>
+    </outline>
+  </body>
+</opml>

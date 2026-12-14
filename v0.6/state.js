@@ -1,11 +1,4 @@
-// 唯一数据源。
-//
-// 约定：
-//   1. 数组/集合/视图对象不整体重新赋值，只改内部（所以是 const）。
-//   2. 标量（id 序号、根节点、当前画布、模式）统一放在 state 对象里，
-//      避免 ES module 的 live binding 只能读不能写。
-//   3. 这一层不 import 任何东西，也不碰 DOM；撤销栈在 history.js，不在这里。
-
+// 唯一数据源：数组/集合只改内部，标量放 state；不 import 任何模块、不碰 DOM。
 export const cards = [];
 export const links = [];        // { parent, child }
 export const groups = [];       // { id, members: [cardId] }
@@ -22,9 +15,9 @@ export const state = {
   relMode: 'idle',         // idle | parent
   parentPick: null,
   suppressHistory: false,
-  focusId: null,           // 聚焦/进入节点：这个节点的子树成为"当前视角"
-  focusView: null,         // 进入聚焦前的视图，退出时恢复
+  focusId: null,           // 聚焦/进入节点：这个节点的子树是当前视角
+  focusView: null,         // 进入聚焦前的视图
 };
 
-export const cardById = (id) => cards.find(c => c.id === id) || null;
-export const groupOf = (id) => groups.find(g => g.members.indexOf(id) >= 0) || null;
+export const cardById = id => cards.find(c => c.id === id) || null;
+export const groupOf = id => groups.find(g => g.members.indexOf(id) >= 0) || null;

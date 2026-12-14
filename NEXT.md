@@ -25,8 +25,8 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 | `v0.6/main.js` | 装配、侧边栏/工具栏动作、启动 |
 | `v0.6/dev.cmd` | **双击开发预览**：起服务 + 开浏览器，改完自动刷新 |
 | `v0.6/serve.mjs` | 本地静态服务（127.0.0.1:8790）+ 文件监听 + SSE 自动刷新 |
-| `v0.6/tests/smoke.mjs` | 冒烟测试，124 项，`node tests/smoke.mjs` |
-| `v0.6/tests/importers.mjs` | OPML 导入专项，13 项，`node tests/importers.mjs` |
+| `v0.6/tests/smoke.mjs` | 冒烟测试，126 项，`node tests/smoke.mjs` |
+| `v0.6/tests/importers.mjs` | OPML 导入专项，10 项，`node tests/importers.mjs` |
 | `v0.6/tests/layout.mjs` | 布局专项，22 项，`node tests/layout.mjs` |
 | `v0.6/tests/server.mjs` | 预览服务器自检，9 项，`node tests/server.mjs` |
 | `desktop/src-tauri/src/main.rs` | Rust：文件读写、开窗口 |
