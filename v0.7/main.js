@@ -4,12 +4,12 @@ import { applyView, locateRoot, updateStatus, selectOnly, startEditing, centerOn
 import {
   addTextNode, clearAll, restoreFrom, defaultParent, bindSelected, unbindSelected, unlinkSelected,
   deleteSelected, enterMode, addImageNode, childDropPoint, buildTree, runTidy,
-  renameCurrentCanvas, setRefreshListHook, resetFocus,
+  renameCurrentCanvas, setRefreshListHook, resetFocus, cleanupCanvasAssets,
 } from './actions.js';
 import { parseOpml } from './importers.js';
 import {
-  tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast,
-  saveAsset, loadAsset, renameCanvasFile, syncCanvasNames,
+  tauriCmd, doSave, listCanvases, loadCanvas, deleteCanvas, scheduleSave, newCanvasId, toast, cleanupNodeFiles,
+  saveAsset, loadAsset, renameCanvasFile, syncCanvasNames, toPngDataUrl,
 } from './io.js';
 import { clearHistory } from './history.js';
 import { loadSettings, openSettings } from './settings.js';
@@ -64,10 +64,12 @@ async function openCanvas(id) {
   if (data && data.view) { Object.assign(view, data.view); applyView(); }
   resetFocus();
   await migrateAssets();
+  cleanupCanvasAssets();   // 清掉没有被任何节点引用的图片副本/孤儿文件
+  cleanupNodeFiles();      // 清掉没有被任何节点引用的 md 文件
   refreshList(); updateStatus();
 }
 
-/** 旧画布里的内嵌 base64 图片转存到 assets/，只做一次。 */
+/** 旧画布里的内嵌 base64 图片转存到 png/，只做一次。 */
 async function migrateAssets() {
   if (!window.__TAURI__) return;
   let n = 0;
@@ -79,7 +81,7 @@ async function migrateAssets() {
     const img = c.el && c.el.querySelector('img');
     if (img) loadAsset(src).then(url => { img.src = url; }).catch(() => {});
   }
-  if (n) { doSave(); toast(`已把 ${n} 张内嵌图片转存到 assets/`); }
+  if (n) { doSave(); toast(`已把 ${n} 张内嵌图片转存到 png/`); }
 }
 
 async function newCanvas() {
@@ -144,7 +146,7 @@ function insertImage(input) {
     probe.onload = async () => {
       const p = defaultParent();
       if (!p) return;
-      const src = await saveAsset(dataUrl);
+      const src = await saveAsset(await toPngDataUrl(dataUrl));
       const card = addImageNode(p, src, probe.naturalWidth / probe.naturalHeight, childDropPoint(p).y);
       selectOnly(card.id);
       centerOnCard(card);

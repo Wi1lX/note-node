@@ -178,3 +178,20 @@ body.show-groups .group { display:block; }
 .settings-hint { margin-top:14px; font-size:11px; color:#5f6b85; }
 body.settings-open #stage { pointer-events:none; }
 
+
+/* 画布内搜索（Ctrl+F） */
+.search-layer { position:fixed; inset:0; z-index:250; }
+.search-panel { position:absolute; left:50%; top:62px; transform:translateX(-50%); width:520px;
+  max-width:92vw; background:#151a23; border:1px solid #2b3344; border-radius:12px;
+  box-shadow:0 20px 60px #000b; padding:10px; }
+.search-input { width:100%; box-sizing:border-box; background:#0e131c; border:1px solid #2a3345;
+  border-radius:8px; color:#e6ecf8; padding:8px 10px; font:inherit; font-size:13px; outline:none; }
+.search-input:focus { border-color:#4d6fc0; }
+.search-list { max-height:46vh; overflow:auto; margin-top:8px; }
+.search-item { padding:7px 8px; border-radius:8px; cursor:pointer; }
+.search-item.on, .search-item:hover { background:#22304a; }
+.search-item .s-title { font-size:13px; color:#e6ecf8; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.search-item .s-snip { font-size:11px; color:#8fa1bd; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.search-item mark { background:#3a4a6b; color:#fff; border-radius:2px; }
+.search-empty { font-size:12px; color:#6d7b93; padding:10px; }
+.search-hint { font-size:11px; color:#5f6b85; padding-top:6px; }

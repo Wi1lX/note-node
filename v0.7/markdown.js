@@ -16,6 +16,9 @@ function inline(s) {
   s = esc(s);
   const codes = [];
   s = s.replace(/`([^`]+)`/g, (_, c) => { codes.push(c); return '\u0000' + (codes.length - 1) + '\u0000'; });
+  // 节点链接：[[标题]] 与 [文字](node:123)（应用内跳转，不带 target）
+  s = s.replace(/\[\[([^\]]+)\]\]/g, (_, t) => `<a href="#" class="node-link" data-node-title="${t}">${t}</a>`);
+  s = s.replace(/\[([^\]]+)\]\(node:(\d+)\)/g, (_, t, id) => `<a href="#" class="node-link" data-node="${id}">${t}</a>`);
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_, alt, src) => `<img alt="${alt}" src="${safeUrl(src)}">`);
   s = s.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_, t, u) => `<a href="${safeUrl(u)}" target="_blank" rel="noopener">${t}</a>`);
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');

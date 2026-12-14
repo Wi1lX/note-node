@@ -146,9 +146,9 @@ export function refreshTextBody(card) {
 export function renderImage(card) {
   const el = cardShell(card, 'card-image');
   card._domSrc = card.src;
-  card._domTitle = card.title || '';
+  card._domTitle = (card.title || '') + (card.titleShow ? '\u0001' : '');
   el.style.width = card.w + 'px';
-  if (card.title) {
+  if (card.title && card.titleShow) {
     const t = document.createElement('div');
     t.className = 'img-title';
     t.textContent = card.title;
@@ -156,7 +156,7 @@ export function renderImage(card) {
   }
   const img = document.createElement('img');
   img.src = card.src;
-  if (/^assets\//.test(card.src || '')) {
+  if (/^(png|assets)\//.test(card.src || '')) {
     loadAsset(card.src).then(url => { if (url && url !== card.src) img.src = url; }).catch(() => {});
   }
   img.style.height = Math.round(card.w / (card.ratio || 1)) + 'px';

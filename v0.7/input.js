@@ -2,7 +2,8 @@
 import { cards, selected, view, state, cardById } from './state.js';
 import { cardHeight } from './measure.js';
 import { settings } from './settings.js';
-import { saveAsset } from './io.js';
+import { saveAsset, toPngDataUrl, toast } from './io.js';
+import { openSearch } from './search.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus, selectOnly, selectedCard,
   startEditing, locateRoot, locateNewest, ensureVisible, centerOnCard,
@@ -10,7 +11,7 @@ import {
 import {
   nudge, scaleSelected, deleteSelected, undo, redo, createChild, createSibling, runTidy, runTidySmart,
   addTextNode, addImageNode, childDropPoint, toggleGroup, toggleOneLevel, toggleSubtree,
-  startPickChild, detachChildren, cancelPickChild, enterFocus, exitFocus,
+  startPickChild, detachChildren, cancelPickChild, enterFocus, exitFocus, jumpToNode,
 } from './actions.js';
 
 const stage = document.getElementById('stage');
@@ -84,6 +85,26 @@ export function startMarquee(e) {
 // ================= 画布指针 =================
 export function bindStage() {
   stage.addEventListener('contextmenu', e => e.preventDefault());
+
+  // 节点内部链接：[[标题]] / [文字](node:123)，点击后选中并居中目标节点
+  document.body.addEventListener('click', e => {
+    const a = e.target && e.target.closest ? e.target.closest('a.node-link') : null;
+    if (!a) return;
+    e.preventDefault();
+    let target = null;
+    const idAttr = a.getAttribute('data-node');
+    if (idAttr != null) target = cardById(Number(idAttr));
+    else if (a.getAttribute('data-node-title')) {
+      const want = String(a.getAttribute('data-node-title')).trim();
+      for (const c of cards) {
+        const t = c.type === 'image'
+          ? (c.title || '')
+          : ((String(c.text || '').split(/\r?\n/).find(l => l.trim()) || '').trim().replace(/^#{1,6}\s+/, ''));
+        if (t === want) { target = c; break; }
+      }
+    }
+    if (target) jumpToNode(target.id); else toast('找不到节点：' + (a.textContent || ''));
+  }, true);
 
   // 聚焦路径条：点哪一级跳哪一级，「全部」退出
   const crumb = document.getElementById('crumb');
@@ -180,6 +201,7 @@ export function bindKeys() {
       const d = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step] }[e.key];
       return nudge(d[0], d[1]);
     }
+    if (mod && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); openSearch(); return; }
     if (mod) return;
 
     // z 前缀
@@ -252,7 +274,7 @@ async function onPaste(e) {
       try {
         const dataUrl = await readFileAsDataUrl(file);
         const ratio = await probeRatio(dataUrl);
-        const card = addImageNode(parent, await saveAsset(dataUrl), ratio, y);
+        const card = addImageNode(parent, await saveAsset(await toPngDataUrl(dataUrl)), ratio, y);
         selectOnly(card.id);
         centerOnCard(card);
         y = card.y + Math.round(380 / ratio) + 40;

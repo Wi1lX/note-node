@@ -584,10 +584,10 @@ ok(ioMod.newAssetName('data:image/x-icon;base64,AA').endsWith('.ico'), 'ico 扩�
 ok(ioMod.newAssetName('data:image/avif;base64,AA').endsWith('.avif'), 'avif 扩展名');
 const savedDataUrl = await ioMod.saveAsset('data:image/png;base64,AA');
 ok(savedDataUrl === 'data:image/png;base64,AA', '浏览器模式没有文件系统，保持 dataURL');
-const loadedPath = await ioMod.loadAsset('assets/a.png');
-ok(loadedPath === 'assets/a.png', '浏览器模式把路径原样当 URL');
-const assetCard = actions.addImageNode(pasteParent, 'assets/x.png', 2, 0);
-ok(!!assetCard.el, 'assets/ 路径的图片节点能正常渲染');
+const loadedPath = await ioMod.loadAsset('png/a.png');
+ok(loadedPath === 'png/a.png', '浏览器模式把路径原样当 URL');
+const assetCard = actions.addImageNode(pasteParent, 'png/x.png', 2, 0);
+ok(!!assetCard.el, 'png/ 路径的图片节点能正常渲染');
 
 console.log('\n[30] 大纲树 → 画布');
 state.suppressHistory = true;
@@ -697,21 +697,43 @@ ok(R.autoWidthText(mdRoot) && mdRoot.w === 44, '清空内容后宽度收回到�
 mdRoot.wManual = true; mdRoot.w = 100;
 ok(R.autoWidthText(mdRoot) === false && mdRoot.w === 100, '手动调宽过后不再自动拓宽');
 
-console.log('\n[36] 图片标题栏');
-const img = actions.addImageNode(mdRoot, 'assets/x.png', 2, 0);
-ok(img.title === '' && !img.el.querySelector('.img-title'), '默认无标题、不渲染标题栏');
+console.log('\n[36] 图片标题栏（默认隐藏 + 可切换）');
+const img = actions.addImageNode(mdRoot, 'png/x.png', 2, 0);
+ok(img.title === '' && !img.el.querySelector('.img-title') && img.titleShow === false, '默认无标题、不显示标题栏');
 actions.applyImageEdit(img, { title: '示例图' });
-ok(img.src === 'assets/x.png' && img.ratio === 2, '只改标题不动图片');
+ok(img.src === 'png/x.png' && img.ratio === 2, '只改标题不动图片');
+ok(!img.el.querySelector('.img-title'), '有标题但默认隐藏，不渲染标题栏');
+actions.applyImageEdit(img, { titleShow: true });
 const titleEl = img.el.querySelector('.img-title');
-ok(!!titleEl && titleEl.textContent === '示例图', '有标题时显示标题栏', titleEl && titleEl.textContent);
+ok(!!titleEl && titleEl.textContent === '示例图', '打开「显示标题」后才出现标题栏', titleEl && titleEl.textContent);
 const savedImg = JSON.parse(serialize());
-ok(savedImg.cards.some(c => c.title === '示例图'), '序列化包含标题');
+ok(savedImg.cards.some(c => c.title === '示例图' && c.titleShow === true), '序列化包含标题和显示开关');
 actions.restoreFrom(JSON.stringify(savedImg));
 const back = cards.find(c => c.type === 'image');
-ok(back && back.title === '示例图', '还原后标题还在', back && back.title);
+ok(back && back.title === '示例图' && back.titleShow === true, '还原后标题和开关还在');
 ok(!!back.el.querySelector('.img-title'), '还原后标题栏还在');
-actions.applyImageEdit(back, { src: back.src, ratio: back.ratio, title: '' });
-ok(!back.el.querySelector('.img-title'), '清空标题后标题栏消失');
+actions.applyImageEdit(back, { titleShow: false });
+ok(!back.el.querySelector('.img-title'), '关闭「显示标题」后标题栏消失');
+actions.applyImageEdit(back, { title: '' });
+ok(back.title === '' && !back.el.querySelector('.img-title'), '清空标题后也没有标题栏');
+
+console.log('\n[37] 节点跳转（搜索/链接目标）');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const jRoot = actions.addTextNode(0, 0, '根', null);
+state.ROOT_ID = jRoot.id;
+const jTarget = actions.addTextNode(300, 200, '目标节点', jRoot);
+const jOther = actions.addTextNode(300, 500, '另一个节点', jRoot);
+state.suppressHistory = false;
+R.selectOnly(null);
+ok(actions.jumpToNode(jTarget.id) === true && selected.has(jTarget.id), 'jumpToNode 选中目标');
+const jr = R.screenRectOf(jTarget);
+const js = document.getElementById('stage').getBoundingClientRect();
+ok(Math.abs((jr.left + jr.right) / 2 - js.width / 2) < 1.5 && Math.abs((jr.top + jr.bottom) / 2 - js.height / 2) < 1.5, 'jumpToNode 把目标居中');
+actions.enterFocus(jTarget.id);
+ok(state.focusId === jTarget.id, '进入聚焦');
+actions.jumpToNode(jOther.id);
+ok(state.focusId === null && selected.has(jOther.id), '跳转到聚焦外的节点会先退出聚焦');
 
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

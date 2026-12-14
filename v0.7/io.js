@@ -1,4 +1,9 @@
-// 存储 + 提示。Tauri 走 NodeNotesData/canvases/<id>/，浏览器退到 localStorage。
+// 存储 + 提示。Tauri 走 NodeNotesData/canvases/<画布目录>/，浏览器退到 localStorage。
+// Tauri 布局（v0.7+）：
+//   canvas.json      结构：位置/连线/分组/视图/元数据；单行文字节点内联 text，长文档只存 file 引用
+//   outline.md       自动生成的大纲（整棵树；长文档/图片用链接，标题=正文第一行）
+//   md/<标题>.md     只有多行（长）文字节点才单独存文件
+//   png/<标题>.ext   图片（标题即文件名）
 import { cards, links, groups, view, state } from './state.js';
 
 export const IS_TAURI = !!window.__TAURI__;
@@ -6,6 +11,7 @@ const CANVAS = 'node:canvas:';
 const INDEX = 'node:canvas:index';
 let saveTimer = null;
 let toastTimer = null;
+let saving = Promise.resolve();
 
 export function tauriCmd(cmd, args) {
   return IS_TAURI ? window.__TAURI__.core.invoke(cmd, args || {}) : Promise.resolve(null);
@@ -31,10 +37,18 @@ export function serialize() {
   return JSON.stringify({
     version: 1, id: state.currentCanvas, name: state.currentName, rootId: state.ROOT_ID,
     view: { x: view.x, y: view.y, k: view.k },
-    cards: cards.map(c => ({
-      id: c.id, type: c.type, x: c.x, y: c.y, w: c.w > 4 ? Math.round(c.w) : 220,
-      text: c.text || '', src: c.src || null, ratio: c.ratio || 1, title: c.title || '', wManual: !!c.wManual, collapsed: !!c.collapsed,
-    })),
+    cards: cards.map(c => {
+      const base = { id: c.id, type: c.type, x: c.x, y: c.y, w: c.w > 4 ? Math.round(c.w) : 220,
+        wManual: !!c.wManual, collapsed: !!c.collapsed };
+      if (c.type === 'text') {
+        if (IS_TAURI && isLongText(c.text)) base.file = c.file || '';
+        else base.text = c.text || '';
+        return base;
+      }
+      base.src = c.src || null; base.ratio = c.ratio || 1;
+      base.title = c.title || ''; base.titleShow = !!c.titleShow;
+      return base;
+    }),
     links: links.map(l => ({ parent: l.parent, child: l.child })),
     groups: groups.map(g => ({ id: g.id, members: g.members.slice() })),
   });
@@ -60,16 +74,38 @@ export function scheduleSave() {
 export function cancelScheduledSave() { clearTimeout(saveTimer); }
 
 export function doSave() {
-  if (!state.currentCanvas) return Promise.resolve();
-  const payload = serialize();
   const id = state.currentCanvas;
-  if (IS_TAURI) return tauriCmd('save_canvas', { id, json: payload }).catch(e => toast('保存失败: ' + e));
-  try {
-    localStorage.setItem(CANVAS + id, payload);
-    const ids = readIndex();
-    if (ids.indexOf(id) < 0) { ids.push(id); writeIndex(ids); }
-  } catch (e) { toast('浏览器存储已满'); }
-  return Promise.resolve();
+  if (!id) return Promise.resolve();
+  if (!IS_TAURI) {
+    try {
+      localStorage.setItem(CANVAS + id, serialize());
+      const ids = readIndex();
+      if (ids.indexOf(id) < 0) { ids.push(id); writeIndex(ids); }
+    } catch (e) { toast('浏览器存储已满'); }
+    return Promise.resolve();
+  }
+  // 同步算好要写的 md 文件、更新 card.file，再快照 JSON；之后排队写盘（切画布也不会串数据）
+  const prepared = prepareNodeFiles();
+  const payload = serialize();
+  const run = async () => {
+    for (const w of prepared.writes) {
+      try { await writeNodeFile(id, w.name, w.text); } catch (e) { toast('节点文件保存失败: ' + e); }
+    }
+    for (const d of prepared.deletes) {
+      try { await deleteNodeFile(id, d); } catch (e) {}
+    }
+    if (lastOutlineId !== id || lastOutline !== prepared.outline) {
+      try {
+        await tauriCmd('write_canvas_file', { id, name: 'outline.md', content: prepared.outline });
+        lastOutline = prepared.outline;
+        lastOutlineId = id;
+      } catch (e) { toast('大纲写入失败: ' + e); }
+    }
+    try { await tauriCmd('save_canvas', { id, json: payload }); }
+    catch (e) { toast('保存失败: ' + e); }
+  };
+  saving = saving.then(run, run);
+  return saving;
 }
 
 export async function listCanvases() {
@@ -81,10 +117,166 @@ export async function listCanvases() {
   });
 }
 
+// ---------- 文字节点文件 ----------
+// 标题 = 正文第一行（去掉行首 #）；文件名 = 标题.md；重名加 " 2"。
+const BAD_CHARS = /[\\/:*?"<>|\u0000-\u001f]/g;
+const RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
+function nodeTitle(text) {
+  let line = String(text || '').split(/\r?\n/).find(l => l.trim()) || '';
+  line = line.trim().replace(/^#{1,6}\s+/, '');
+  line = line.replace(BAD_CHARS, '_').replace(/\s+/g, ' ').trim().replace(/[. ]+$/g, '');
+  if (line.length > 60) line = line.slice(0, 60);
+  if (!line) line = '未命名';
+  if (RESERVED.test(line)) line = '_' + line;
+  return line;
+}
+
+const savedTexts = new Map();   // cardId -> 上次写盘的正文
+const savedFiles = new Set();   // 'md/xxx.md'（实际大小写）
+let lastOutline = null;         // 上次写盘的 outline.md 内容
+let lastOutlineId = null;       // 上面内容属于哪个画布
+
+/**
+ * 长文档判定：去掉空行后，正文有 2 行及以上 → 长文档（正文存 md/ 文件，大纲里只放标题链接）；
+ * 只有 1 行 → 直接写进 outline.md。按"行"而不是字数，是因为大纲一个节点占一行，
+ * 出现换行就必须外置；单行再长也放得下。
+ */
+export function isLongText(text) {
+  return String(text || '').replace(/\r\n?/g, '\n').split('\n').filter(l => l.trim() !== '').length > 1;
+}
+
+function outlineTitle(text) {
+  const line = String(text || '').split(/\r?\n/).find(l => l.trim()) || '';
+  return line.trim().replace(/^#{1,6}\s*/, '') || '未命名';
+}
+
+function escapeLinkText(s) {
+  return String(s || '').replace(/[\[\]]/g, '\\$&');
+}
+
+/** 生成整张画布的大纲 md：森林（父子=缩进），每个节点一行；长文档/图片用 Markdown 链接。 */
+export function buildOutline() {
+  const byId = new Map(cards.map(c => [c.id, c]));
+  const parentOf = new Map();
+  const children = new Map();
+  for (const l of links) {
+    if (!byId.has(l.parent) || !byId.has(l.child) || parentOf.has(l.child)) continue;
+    parentOf.set(l.child, l.parent);
+    if (!children.has(l.parent)) children.set(l.parent, []);
+    children.get(l.parent).push(l.child);
+  }
+  const order = (a, b) => {
+    const ca = byId.get(a), cb = byId.get(b);
+    return (ca.y - cb.y) || (ca.x - cb.x) || (a - b);
+  };
+  const roots = cards.filter(c => !parentOf.has(c.id)).map(c => c.id).sort(order);
+  const out = [];
+  const seen = new Set();
+  const lineFor = c => {
+    if (c.type === 'image') {
+      const src = String(c.src || '');
+      const name = src.replace(/^(png|assets)\//, '');
+      const title = escapeLinkText(c.title || name.replace(/\.[^.]+$/, '') || '图片');
+      if (/^png\//.test(src)) return '- [' + title + '](<png/' + name + '>)';
+      if (/^https?:\/\//.test(src)) return '- [' + title + '](' + src + ')';
+      return '- ' + title;
+    }
+    if (isLongText(c.text)) {
+      const title = escapeLinkText(outlineTitle(c.text));
+      const name = String(c.file || '').replace(/^md\//, '');
+      if (name) return '- [' + title + '](<md/' + name + '>)';
+      return '- ' + title;
+    }
+    const line = String(c.text || '').replace(/\r\n?/g, '\n').split('\n').find(l => l.trim());
+    return '- ' + (line ? line.trim() : '未命名');
+  };
+  const emit = (id, depth) => {
+    if (seen.has(id)) return;
+    seen.add(id);
+    const c = byId.get(id);
+    if (!c) return;
+    out.push('  '.repeat(depth) + lineFor(c));
+    for (const k of (children.get(id) || []).slice().sort(order)) emit(k, depth + 1);
+  };
+  for (const r of roots) emit(r, 0);
+  for (const c of cards) if (!seen.has(c.id)) emit(c.id, 0);   // 异常（环）时兜底，保证每个节点都在
+  return '<!-- 自动生成：画布内容变化时自动重写，请不要直接编辑这个文件 -->\n\n' + out.join('\n') + '\n';
+}
+
+async function readNodeFile(id, name) {
+  return tauriCmd('read_node_file', { id, name });
+}
+async function writeNodeFile(id, name, content) {
+  return tauriCmd('write_node_file', { id, name, content });
+}
+async function deleteNodeFile(id, name) {
+  return tauriCmd('delete_node_file', { id, name });
+}
+
+/** 同步计算要写/要删的 md 文件（只有长文档才有文件）并更新 card.file；同时生成 outline。 */
+function prepareNodeFiles() {
+  const used = new Set();
+  const current = new Set();
+  const writes = [];
+  for (const c of cards) {
+    if (c.type !== 'text') continue;
+    if (!isLongText(c.text)) { c.file = ''; continue; }   // 单行：内联进 canvas.json / outline
+    const base = nodeTitle(c.text);
+    let name = base + '.md', n = 2;
+    while (used.has(name.toLowerCase())) { name = base + ' ' + n + '.md'; n++; }
+    used.add(name.toLowerCase());
+    const file = 'md/' + name;
+    const text = c.text || '';
+    if (c.file !== file || savedTexts.get(c.id) !== text || !savedFiles.has(file)) {
+      writes.push({ name, text });
+    }
+    savedTexts.set(c.id, text);
+    c.file = file;
+    current.add(file);
+  }
+  const currentLower = new Set([...current].map(f => f.toLowerCase()));
+  const deletes = [];
+  for (const f of [...savedFiles]) {
+    if (!currentLower.has(f.toLowerCase())) {
+      if (/^md\//.test(f)) deletes.push(f.slice(3));   // 旧 nodes/ 前缀的历史文件保留，不删新文件
+      savedFiles.delete(f);
+    }
+  }
+  for (const f of current) savedFiles.add(f);
+  return { writes, deletes, outline: buildOutline() };
+}
+
+/** 清理 md/ 下没有被任何长文档节点引用的 md 文件（启动/换画布时用）。 */
+export async function cleanupNodeFiles() {
+  if (!IS_TAURI) return;
+  try {
+    const files = (await tauriCmd('list_node_files', { id: state.currentCanvas })) || [];
+    const keep = new Set(cards.filter(c => c.type === 'text' && isLongText(c.text) && c.file).map(c => c.file.replace(/^md\//, '')));
+    for (const f of files) if (!keep.has(f)) await deleteNodeFile(state.currentCanvas, f);
+  } catch (e) {}
+}
+
 export async function loadCanvas(id) {
   const raw = IS_TAURI ? await tauriCmd('load_canvas', { id }) : localStorage.getItem(CANVAS + id);
   if (!raw) return null;
-  try { return JSON.parse(raw); } catch (e) { return null; }
+  let data;
+  try { data = JSON.parse(raw); } catch (e) { return null; }
+  if (IS_TAURI) {
+    savedTexts.clear(); savedFiles.clear();
+    lastOutline = null; lastOutlineId = null;
+    // 并行读 md（之前逐个 await 串行，节点多时很慢）
+    await Promise.all((data.cards || []).filter(c => c.type === 'text').map(async c => {
+      if (c.file) {
+        try { c.text = await readNodeFile(id, c.file.replace(/^md\//, '')); } catch (e) { c.text = c.text || ''; }
+        savedFiles.add(c.file);
+      } else {
+        c.text = c.text || '';   // 旧格式：正文还在 canvas.json 里
+      }
+      savedTexts.set(c.id, c.text || '');
+    }));
+  }
+  return data;
 }
 
 export async function deleteCanvas(id) {
@@ -131,6 +323,25 @@ function assetExt(dataUrl) {
 export const newAssetName = dataUrl =>
   'a' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6) + '.' + assetExt(dataUrl);
 
+/** 把任意图片 dataURL 统一转成 PNG（png/ 只存 PNG）。失败时原样返回。 */
+export function toPngDataUrl(dataUrl) {
+  return new Promise(resolve => {
+    if (/^data:image\/png[;,]/.test(String(dataUrl))) return resolve(dataUrl);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth || img.width || 1;
+        c.height = img.naturalHeight || img.height || 1;
+        c.getContext('2d').drawImage(img, 0, 0);
+        resolve(c.toDataURL('image/png'));
+      } catch (e) { resolve(dataUrl); }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 export async function saveAsset(dataUrl, name) {
   if (!IS_TAURI || !/^data:/i.test(String(dataUrl))) return dataUrl;
   try {
@@ -139,8 +350,29 @@ export async function saveAsset(dataUrl, name) {
 }
 
 export async function loadAsset(src) {
-  if (!IS_TAURI || !/^assets\//.test(String(src))) return src;
+  if (!IS_TAURI || !/^(png|assets)\//.test(String(src))) return src;
   try {
-    return await tauriCmd('load_asset', { id: state.currentCanvas, name: String(src).slice(7) });
+    return await tauriCmd('load_asset', { id: state.currentCanvas, name: String(src).replace(/^(png|assets)\//, '') });
+  } catch (e) { return src; }
+}
+
+/** 当前画布 png/ 下的文件名列表（浏览器模式返回空）。 */
+export async function listAssets() {
+  if (!IS_TAURI) return [];
+  try { return (await tauriCmd('list_assets', { id: state.currentCanvas })) || []; } catch (e) { return []; }
+}
+
+/** 删除当前画布 png/ 下的某个文件（传 png/xxx）。 */
+export async function deleteAsset(src) {
+  if (!IS_TAURI || !/^png\//.test(String(src))) return;
+  try { await tauriCmd('delete_asset', { id: state.currentCanvas, name: String(src).slice(4) }); } catch (e) {}
+}
+
+/** 图片改名：标题即文件名。返回新的 src（浏览器模式不变）。 */
+export async function renameAsset(src, title) {
+  if (!IS_TAURI || !/^png\//.test(String(src))) return src;
+  try {
+    const r = await tauriCmd('rename_asset', { id: state.currentCanvas, from: String(src).slice(4), title: String(title || '') });
+    return r || src;
   } catch (e) { return src; }
 }

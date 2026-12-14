@@ -8,7 +8,7 @@ export function cardHeight(c) {
   let h = c.el.offsetHeight;
   if (!(h > 2)) {
     h = c.type === 'image'
-      ? c.w / (c.ratio || 1) + (c.title ? 28 : 0)
+      ? c.w / (c.ratio || 1) + (c.title && c.titleShow ? 28 : 0)
       : 44;
   }
   return Math.round(h);

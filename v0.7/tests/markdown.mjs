@@ -27,7 +27,9 @@ ok(/<em>斜<\/em>/.test(md('*斜*')), '斜体');
 ok(/<del>删<\/del>/.test(md('~~删~~')), '删除线');
 ok(/<code>码<\/code>/.test(md('`码`')), '行内代码');
 ok(/<a href="https:\/\/x\.com" target="_blank" rel="noopener">链接<\/a>/.test(md('[链接](https://x.com)')), '链接');
-ok(/<img alt="图" src="assets\/a\.png">/.test(md('![图](assets/a.png)')), '图片');
+ok(/data-node="5"/.test(md('[去](node:5)')) && !/target="_blank"/.test(md('[去](node:5)')), '节点 id 链接（应用内，无 target）');
+ok(/data-node-title="标题"/.test(md('[[标题]]')), '双链 [[标题]]');
+ok(/<img alt="图" src="png\/a\.png">/.test(md('![图](png/a.png)')), '图片');
 
 console.log('\n[3] 安全与不丢字');
 const danger = md('<script>alert(1)</script>');

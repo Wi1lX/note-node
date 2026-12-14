@@ -25,7 +25,7 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 | `v0.7/main.js` | 装配、侧边栏/工具栏动作、启动 |
 | `v0.7/dev.cmd` | **双击开发预览**：起服务 + 开浏览器，改完自动刷新 |
 | `v0.7/serve.mjs` | 本地静态服务（127.0.0.1:8790）+ 文件监听 + SSE 自动刷新 |
-| `v0.7/tests/smoke.mjs` | 冒烟测试，141 项，`node tests/smoke.mjs` |
+| `v0.7/tests/smoke.mjs` | 冒烟测试，147 项，`node tests/smoke.mjs` |
 | `v0.7/tests/markdown.mjs` | Markdown 渲染专项，20 项，`node tests/markdown.mjs` |
 | `v0.7/tests/importers.mjs` | OPML 导入专项，10 项，`node tests/importers.mjs` |
 | `v0.7/tests/layout.mjs` | 布局专项，22 项，`node tests/layout.mjs` |
@@ -156,3 +156,11 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 - **文字节点 Markdown**：`text` 直接存 Markdown 源码；`renderText` 用 `markdown.js` 渲染；双击/Enter 显示源码编辑，失焦后渲染。固定宽度（可拖），高度自动；新节点初始宽 44px。
 - 测试：smoke 141、markdown 20、layout 22、importers 10、server 9。
 - 已知：图片编辑产生的旧资源文件不会自动清理（孤儿文件）；撤销图片编辑只回退引用，不回退文件。
+
+
+## 后续（v0.7 尾声）
+
+- 目录已改名：图片在 `png/`、文字节点在 `md/<首行标题>.md`；新插入/粘贴图片统一转 PNG。
+- `Ctrl+F` 画布内搜索（标题/正文，↑↓/Enter 跳转并选中居中）。
+- 节点链接：`[文字](node:123)` 与 `[[标题]]`，点击选中并居中目标（聚焦外会自动退出聚焦）。
+- 待讨论：是否引入 JSON 内联文本节点（暂缓）；链接跳转已按应用内 id 方案实现。

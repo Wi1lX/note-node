@@ -94,7 +94,7 @@ fn canvas_file(id: &str) -> Result<PathBuf, String> {
 }
 
 fn assets_dir(id: &str) -> Result<PathBuf, String> {
-    Ok(canvas_dir(id)?.join("assets"))
+    Ok(canvas_dir(id)?.join("png"))
 }
 
 fn now_secs() -> u64 {
@@ -172,7 +172,7 @@ fn migrate_inner() -> Result<(usize, usize, usize), String> {
             None => continue,
         };
         let dir = canvases.join(&id);
-        fs::create_dir_all(dir.join("assets")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir.join("png")).map_err(|e| e.to_string())?;
         fs::rename(f, dir.join("canvas.json")).map_err(|e| e.to_string())?;
         moved += 1;
     }
@@ -208,7 +208,7 @@ fn migrate_inner() -> Result<(usize, usize, usize), String> {
             }
             for name in names {
                 let from = global_assets.join(&name);
-                let to = dir.join("assets").join(&name);
+                let to = dir.join("png").join(&name);
                 if from.exists() && !to.exists() {
                     fs::copy(&from, &to).map_err(|e| e.to_string())?;
                     copied += 1;
@@ -296,7 +296,7 @@ fn load_canvas(id: String) -> Result<String, String> {
 #[tauri::command]
 fn save_canvas(id: String, json: String) -> Result<(), String> {
     let dir = canvas_dir(&id)?;
-    fs::create_dir_all(dir.join("assets")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(dir.join("png")).map_err(|e| e.to_string())?;
     fs::write(dir.join("canvas.json"), json).map_err(|e| e.to_string())
 }
 
@@ -427,7 +427,7 @@ fn save_asset(id: String, name: String, data: String) -> Result<String, String> 
         .decode(b64.trim())
         .map_err(|e| format!("图片解码失败: {}", e))?;
     fs::write(dir.join(&safe), bytes).map_err(|e| e.to_string())?;
-    Ok(format!("assets/{}", safe))
+    Ok(format!("png/{}", safe))
 }
 
 /// 按文件名读当前画布 assets/ 下的图片，返回 dataURL。前端拿到直接塞给 <img>。
@@ -439,8 +439,9 @@ fn load_asset(id: String, name: String) -> Result<String, String> {
         .ok_or("非法的资源名")?;
     let mut p = assets_dir(&id)?.join(file);
     if !p.exists() {
-        // 兼容迁移前的全局 assets/
-        p = vault_dir()?.join("assets").join(file);
+        // 兼容旧数据：png/ 没找到就找同画布旧 assets/，再找迁移前的全局 assets/
+        let old = canvas_dir(&id)?.join("assets").join(file);
+        p = if old.exists() { old } else { vault_dir()?.join("assets").join(file) };
     }
     let bytes = fs::read(p).map_err(|e| e.to_string())?;
     let ext = Path::new(&name)
@@ -462,6 +463,139 @@ fn load_asset(id: String, name: String) -> Result<String, String> {
     };
     let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
     Ok(format!("data:{};base64,{}", mime, b64))
+}
+
+#[tauri::command]
+fn list_assets(id: String) -> Result<Vec<String>, String> {
+    let dir = assets_dir(&id)?;
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.path().is_file() {
+                if let Some(n) = e.file_name().to_str() {
+                    out.push(n.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 删除当前画布 assets/ 下的某个图片文件（清理编辑产生的副本/孤儿文件）。
+#[tauri::command]
+fn delete_asset(id: String, name: String) -> Result<(), String> {
+    let file = Path::new(&name).file_name().ok_or("非法的资源名")?;
+    let p = assets_dir(&id)?.join(file);
+    if p.exists() {
+        fs::remove_file(p).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// 图片改名：标题即文件名。返回最终的 assets/<name>（重名自动加 " 2"）。
+#[tauri::command]
+fn rename_asset(id: String, from: String, title: String) -> Result<String, String> {
+    let dir = assets_dir(&id)?;
+    let from_file = Path::new(&from)
+        .file_name()
+        .ok_or("非法的资源名")?
+        .to_string_lossy()
+        .to_string();
+    let src = dir.join(&from_file);
+    if !src.exists() {
+        return Ok(format!("png/{}", from_file));
+    }
+    let ext = Path::new(&from_file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_string();
+    let mut base: String = sanitize(title.trim())
+        .trim_end_matches(|c| c == '.' || c == ' ')
+        .to_string();
+    if base.chars().count() > 60 {
+        base = base.chars().take(60).collect();
+    }
+    if base.is_empty() {
+        base = "未命名".to_string();
+    }
+    let stem = Path::new(&from_file)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_string();
+    if base == stem {
+        return Ok(format!("png/{}", from_file));
+    }
+    let mut target = format!("{}.{}", base, ext);
+    let mut n = 2;
+    while dir.join(&target).exists() {
+        target = format!("{} {}.{}", base, n, ext);
+        n += 1;
+    }
+    fs::rename(&src, dir.join(&target)).map_err(|e| e.to_string())?;
+    Ok(format!("png/{}", target))
+}
+
+fn nodes_dir(id: &str) -> Result<PathBuf, String> {
+    Ok(canvas_dir(id)?.join("md"))
+}
+
+/// 读一个文字节点的 .md 文件。
+#[tauri::command]
+fn read_node_file(id: String, name: String) -> Result<String, String> {
+    let file = Path::new(&name).file_name().ok_or("非法的文件名")?;
+    let p = nodes_dir(&id)?.join(file);
+    if p.exists() {
+        return fs::read_to_string(p).map_err(|e| e.to_string());
+    }
+    // 兼容旧数据：md/ 没找到就找旧的 nodes/
+    let old = canvas_dir(&id)?.join("nodes").join(file);
+    fs::read_to_string(old).map_err(|e| e.to_string())
+}
+
+/// 写一个文字节点的 .md 文件。
+#[tauri::command]
+fn write_node_file(id: String, name: String, content: String) -> Result<(), String> {
+    let file = Path::new(&name).file_name().ok_or("非法的文件名")?;
+    let dir = nodes_dir(&id)?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join(file), content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_node_file(id: String, name: String) -> Result<(), String> {
+    let file = Path::new(&name).file_name().ok_or("非法的文件名")?;
+    let p = nodes_dir(&id)?.join(file);
+    if p.exists() {
+        fs::remove_file(p).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn list_node_files(id: String) -> Result<Vec<String>, String> {
+    let dir = nodes_dir(&id)?;
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.path().is_file() {
+                if let Some(n) = e.file_name().to_str() {
+                    out.push(n.to_string());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// 写画布目录下的普通文件（目前用于自动生成的 outline.md；只允许文件名，不接受子路径）。
+#[tauri::command]
+fn write_canvas_file(id: String, name: String, content: String) -> Result<(), String> {
+    let file = Path::new(&name).file_name().ok_or("非法的文件名")?;
+    let dir = canvas_dir(&id)?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join(file), content).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -644,6 +778,14 @@ fn main() {
             rename_canvas,
             save_asset,
             load_asset,
+            list_assets,
+            delete_asset,
+            rename_asset,
+            read_node_file,
+            write_node_file,
+            delete_node_file,
+            list_node_files,
+            write_canvas_file,
             open_vault
         ])
         .run(tauri::generate_context!());

@@ -10,10 +10,10 @@ import {
   screenRectOf, applyView, renderCrumbs, estimateTextWidth, refreshTextBody, autoWidthText,
 } from './render.js';
 import { openImageEditor } from './image-editor.js';
-import { scheduleSave, toast, renameCanvasFile, cancelScheduledSave } from './io.js';
+import { scheduleSave, toast, renameCanvasFile, cancelScheduledSave, listAssets, deleteAsset } from './io.js';
 import { tidyLayout } from './layout.js';
 import { settings } from './settings.js';
-import { withHistory, begin, end, undo as histUndo, redo as histRedo, configureHistory } from './history.js';
+import { withHistory, begin, end, undo as histUndo, redo as histRedo, configureHistory, assetRefs } from './history.js';
 
 const same = (a, b) => a === b;
 
@@ -51,7 +51,7 @@ function moveNodes(ids, dx, dy) {
 // ================= 新建 =================
 export function addTextNode(x, y, text, parent) {
   return withHistory('新建节点', () => {
-    const card = { id: ++state.seq, type: 'text', x, y, w: ONE_CHAR_WIDTH, text: text || '', wManual: false, collapsed: false };
+    const card = { id: ++state.seq, type: 'text', x, y, w: ONE_CHAR_WIDTH, text: text || '', file: '', wManual: false, collapsed: false };
     cards.push(card);
     renderText(card);
     attachResize(card.el, card);
@@ -78,7 +78,7 @@ export function childDropPoint(parent) {
 export function addImageNode(parent, src, ratio, atY) {
   return withHistory('插入图片', () => {
     const p = parent || cardById(state.ROOT_ID);
-    const card = { id: ++state.seq, type: 'image', x: p.x + p.w + 110, y: atY == null ? p.y : atY, w: 380, src, ratio: ratio || 1, title: '', collapsed: false };
+    const card = { id: ++state.seq, type: 'image', x: p.x + p.w + 110, y: atY == null ? p.y : atY, w: 380, src, ratio: ratio || 1, title: '', titleShow: false, collapsed: false };
     cards.push(card);
     renderImage(card);
     attachResize(card.el, card);
@@ -370,6 +370,17 @@ export function resetFocus() {
   renderCrumbs();
 }
 
+/** 搜索/节点链接跳转：选中并居中目标节点；若目标被聚焦过滤掉则先退出聚焦。 */
+export function jumpToNode(id) {
+  const c = cardById(id);
+  if (!c) return false;
+  if (state.focusId != null && id !== state.focusId && !descendantsOf(state.focusId).has(id)) exitFocus();
+  selectOnly(id);
+  centerOnCard(c);
+  ensureVisible(c);
+  return true;
+}
+
 // ================= 整理入口 =================
 export function runTidy(scopeId) {
   if (!cards.length) return;
@@ -449,7 +460,7 @@ export function restoreFrom(json) {
   state.seq = 0;
   for (const c of (data.cards || [])) {
     state.seq = Math.max(state.seq, c.id);
-    cards.push({ id: c.id, type: c.type, x: c.x, y: c.y, w: c.w, text: c.text || '', src: c.src || null, ratio: c.ratio || 1, title: c.title || '', wManual: !!c.wManual, collapsed: !!c.collapsed });
+    cards.push({ id: c.id, type: c.type, x: c.x, y: c.y, w: c.w, text: c.text || '', file: c.file || '', src: c.src || null, ratio: c.ratio || 1, title: c.title || '', titleShow: !!c.titleShow, wManual: !!c.wManual, collapsed: !!c.collapsed });
   }
   for (const l of (data.links || [])) links.push({ parent: l.parent, child: l.child });
   for (const g of (data.groups || [])) groups.push({ id: g.id, members: g.members.slice() });
@@ -481,14 +492,14 @@ export function clearAll() {
 /** 把导入器解析出的树建成画布：先建标题根，再把顶层 outline 挂到根下。 */
 export function buildTree(roots, rootText) {
   if (!roots || !roots.length) return null;
-  const root = { id: ++state.seq, type: 'text', x: 0, y: 0, w: 220, text: rootText || '导入', wManual: false, collapsed: false };
+  const root = { id: ++state.seq, type: 'text', x: 0, y: 0, w: 220, text: rootText || '导入', file: '', wManual: false, collapsed: false };
   cards.push(root); renderText(root); attachResize(root.el, root); attachDrag(root.el, root);
   root.w = root.el.offsetWidth || 220;
 
   function walk(node, parentId) {
     let myId = parentId;
     if ((node.text || '').trim()) {
-      const card = { id: ++state.seq, type: 'text', x: 0, y: 0, w: 220, text: node.note ? node.text + '\n\n' + node.note : node.text, wManual: false, collapsed: false };
+      const card = { id: ++state.seq, type: 'text', x: 0, y: 0, w: 220, text: node.note ? node.text + '\n\n' + node.note : node.text, file: '', wManual: false, collapsed: false };
       cards.push(card); renderText(card); attachResize(card.el, card); attachDrag(card.el, card);
       card.w = card.el.offsetWidth || 220;
       links.push({ parent: parentId, child: card.id });
@@ -496,7 +507,7 @@ export function buildTree(roots, rootText) {
     }
     for (const img of node.images || []) {
       const w = Math.min(img.w || 400, 520);
-      const ic = { id: ++state.seq, type: 'image', x: 0, y: 0, w, src: img.uri, ratio: (img.ow || 1) / (img.oh || 1), collapsed: false };
+      const ic = { id: ++state.seq, type: 'image', x: 0, y: 0, w, src: img.uri, ratio: (img.ow || 1) / (img.oh || 1), titleShow: false, collapsed: false };
       cards.push(ic); renderImage(ic); attachResize(ic.el, ic); attachDrag(ic.el, ic);
       if (myId != null) links.push({ parent: myId, child: ic.id });
     }
@@ -581,8 +592,21 @@ function openImageEditorFor(card) {
   begin('编辑图片');
   openImageEditor(card, {
     save: patch => applyImageEdit(card, patch),
-    close: () => end(),
+    close: () => { end(); cleanupCanvasAssets(); },
   });
+}
+
+/**
+ * 清理 png/ 里没有被任何节点引用的图片文件（历史步骤引用到的也保留）。
+ * 编辑保存会覆盖原文件，所以每个图片节点只留一个文件；这里把历史遗留的副本也清掉。
+ */
+export async function cleanupCanvasAssets() {
+  const files = await listAssets();
+  if (!files.length) return;
+  const keep = new Set();
+  for (const c of cards) if (c.type === 'image' && /^png\//.test(c.src || '')) keep.add(c.src.slice(4));
+  for (const s of assetRefs()) if (/^png\//.test(s)) keep.add(s.slice(4));
+  for (const f of files) if (!keep.has(f)) await deleteAsset('png/' + f);
 }
 
 /** 图片编辑写回：只改 patch 里给出的字段（标题可单独生效）。 */
@@ -592,6 +616,7 @@ export function applyImageEdit(card, patch) {
     if (patch.src != null) card.src = patch.src;
     if (patch.ratio != null) card.ratio = patch.ratio;
     if (patch.title != null) card.title = patch.title;
+    if (patch.titleShow != null) card.titleShow = !!patch.titleShow;
     if (card.el) card.el.remove();
     renderImage(card);
     attachResize(card.el, card);
@@ -643,7 +668,7 @@ configureHistory({
   sync(c) {
     if (!c.el) return;
     if (c.type === 'image') {
-      if (c._domSrc !== c.src || c._domTitle !== (c.title || '')) {
+      if (c._domSrc !== c.src || c._domTitle !== ((c.title || '') + (c.titleShow ? '\u0001' : ''))) {
         c.el.remove();
         mountCard(c);
         refreshSelection();

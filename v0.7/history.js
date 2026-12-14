@@ -2,7 +2,7 @@
 // 存的是「哪几张卡的哪几个字段、增删了哪些卡、连线/组的差别」，不是整画布快照。
 import { cards, links, groups, selected, state } from './state.js';
 
-const FIELDS = ['type', 'x', 'y', 'w', 'text', 'src', 'ratio', 'title', 'wManual', 'collapsed'];
+const FIELDS = ['type', 'x', 'y', 'w', 'text', 'src', 'ratio', 'title', 'titleShow', 'wManual', 'file', 'collapsed'];
 export const MAX_STEPS = 300;
 export const MAX_BYTES = 8 * 1024 * 1024;
 
@@ -143,4 +143,20 @@ export function redo() {
 
 export function clearHistory() {
   undoStack = []; redoStack = []; bytes = 0;
+}
+
+/** 撤销/重做栈里引用到的图片资源路径（清理孤儿文件时不能删这些）。 */
+export function assetRefs() {
+  const out = new Set();
+  const collect = patch => {
+    for (const o of patch.added || []) if (o.card && o.card.src) out.add(o.card.src);
+    for (const o of patch.removed || []) if (o.card && o.card.src) out.add(o.card.src);
+    for (const ch of patch.changed || []) {
+      if (ch.before && ch.before.src) out.add(ch.before.src);
+      if (ch.after && ch.after.src) out.add(ch.after.src);
+    }
+  };
+  for (const p of undoStack) collect(p);
+  for (const p of redoStack) collect(p);
+  return [...out];
 }

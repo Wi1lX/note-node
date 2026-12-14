@@ -1,7 +1,7 @@
 // 图片编辑器 v2（类 Windows 画图）：自由画布（四周透明、尺寸可调）、选框可调、裁剪先框选再确认。
 // 所有改动在「操作完成时」写回卡片（拖动中不写）；一次打开只产出一个新资源文件。
 // 编辑器不直接改画布数据，通过 api.save(patch) 交给 actions。
-import { saveAsset, newAssetName, toast } from './io.js';
+import { saveAsset, newAssetName, toast, renameAsset } from './io.js';
 
 const MAX_HISTORY = 20;
 const HANDLES = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
@@ -24,7 +24,8 @@ function build(card, api, img) {
   layer.innerHTML = `
     <div class="editor-panel">
       <div class="editor-head">
-        <input class="editor-title" placeholder="图片标题（留空则不显示标题栏）" value="${escAttr(card.title)}">
+        <input class="editor-title" placeholder="图片标题（可留空）" value="${escAttr(card.title)}">
+        <label class="chk"><input class="editor-show" type="checkbox"> 显示标题</label>
         <span class="sep"></span>
         <button data-tool="select" class="on">框选</button>
         <button data-tool="crop">截取</button>
@@ -73,6 +74,13 @@ function build(card, api, img) {
   const ctx = canvas.getContext('2d');
   const selEl = $('.editor-sel');
   const titleEl = $('.editor-title');
+  const titleShowEl = $('.editor-show');
+  titleShowEl.checked = !!card.titleShow;
+  // 标题即文件名：没标题时显示当前文件名（去扩展名）
+  if (!titleEl.value) {
+    const m = /^png\/([^/]+)$/.exec(String(card.src || ''));
+    if (m) titleEl.value = m[1].replace(/\.[^.]+$/, '');
+  }
   const wIn = $('.editor-w'), hIn = $('.editor-h'), lockEl = $('.editor-lock');
   const cwIn = $('.editor-cw'), chIn = $('.editor-ch');
   const stage = $('.editor-stage');
@@ -108,7 +116,11 @@ function build(card, api, img) {
   }
 
   // ---------- 实时写回 ----------
-  let committing = false, commitAgain = false, assetName = null;
+  let committing = false, commitAgain = false;
+  // 覆盖节点当前使用的资源文件：assets 里每个图片节点只保留一个文件
+  let assetName = null;
+  const oldAsset = /^png\/([^/]+)$/.exec(String(card.src || ''));
+  if (oldAsset) assetName = oldAsset[1];
   async function commitImage() {
     if (committing) { commitAgain = true; return; }
     committing = true;
@@ -436,6 +448,9 @@ function build(card, api, img) {
     titleTimer = setTimeout(applyTitle, 400);
   });
   titleEl.addEventListener('change', applyTitle);
+  titleShowEl.addEventListener('change', () => {
+    api.save({ titleShow: titleShowEl.checked });
+  });
 
   // ---------- 工具栏 ----------
   layer.addEventListener('click', e => {
@@ -552,8 +567,30 @@ function build(card, api, img) {
   // 编辑器内禁用浏览器右键菜单（右键用于平移）
   layer.addEventListener('contextmenu', e => e.preventDefault());
 
+  let closing = false;
   function close() {
+    if (closing) return;
+    closing = true;
     if (titleTimer) applyTitle();
+    const t = String(titleEl.value || '').trim();
+    const cur = card.src || '';
+    if (t && /^png\//.test(cur)) {
+      renameAsset(cur, t).then(ns => {
+        const final = ns || cur;
+        const stem = final.replace(/^png\//, '').replace(/\.[^.]+$/, '');
+        const patch = {};
+        if (final !== cur) patch.src = final;
+        if (card.title !== stem) patch.title = stem;   // 标题与文件名严格一致
+        if (Object.keys(patch).length) api.save(patch);
+        finishClose();
+      }).catch(() => finishClose());
+      return;
+    }
+    if (t && card.title !== t) api.save({ title: t });
+    finishClose();
+  }
+
+  function finishClose() {
     window.removeEventListener('keydown', onKey, true);
     window.removeEventListener('pointermove', moveHandler);
     window.removeEventListener('pointerup', upHandler);
