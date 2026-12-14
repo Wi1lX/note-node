@@ -9,6 +9,7 @@ export const state = {
   seq: 0,
   ROOT_ID: null,
   currentCanvas: null,     // 画布 id（不是显示名）
+  currentPath: '',         // 画布目录相对 canvases/ 的路径（只用于显示/定位，不参与读写）
   currentName: '',         // 画布显示名
   editingId: null,
   mode: 'normal',          // normal | edit

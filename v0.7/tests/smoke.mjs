@@ -761,5 +761,42 @@ ok(dRoot.el.style.left === dRoot.x + 'px' && dRoot.el.style.top === dRoot.y + 'p
 ok(dKid.el.style.left === dKid.x + 'px' && dKid.el.style.top === dKid.y + 'px',
   '子节点 DOM 同样跟随', { dom: [dKid.el.style.left, dKid.el.style.top], data: [dKid.x, dKid.y] });
 
+console.log('\n[39] 节点树复制 / 粘贴与侧边树接口');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const tRoot = actions.addTextNode(0, 0, '树根', null);
+state.ROOT_ID = tRoot.id;
+const tChild = actions.addTextNode(200, 0, '子节点', tRoot);
+const tGrand = actions.addTextNode(400, 0, `见 (node:${tChild.id})`, tChild);
+state.suppressHistory = false;
+const nodeclip = await import('../nodeclip.js');
+const treePayload = nodeclip.buildTreePayload([tRoot.id]);
+ok(!!treePayload && treePayload.nodes.length === 3 && treePayload.links.length === 2,
+  '复制子树包含全部后代和内部连线', treePayload && { nodes: treePayload.nodes.length, links: treePayload.links.length });
+const htmlClip = `<div data-note-tree="${encodeURIComponent(JSON.stringify(treePayload))}">大纲</div>`;
+const treeParsed = nodeclip.parseTreeClipboard(htmlClip, '');
+ok(!!treeParsed && treeParsed.nodes.length === 3, '从剪贴板 HTML 解析回节点树');
+const oldIds = treePayload.nodes.map(n => n.id);
+const beforeCards = cards.length, beforeLinks = links.length;
+const prevCanvas = state.currentCanvas;
+state.currentCanvas = 'otherCanvas';
+const added = await nodeclip.pasteTreePayload(treeParsed);
+ok(added === 3 && cards.length === beforeCards + 3, '粘贴后新增 3 个节点', added);
+const newNodes = cards.slice(beforeCards);
+ok(newNodes.every(c => !oldIds.includes(c.id)), '粘贴节点使用新 id');
+ok(links.length === beforeLinks + 3, '粘贴恢复内部连线并把根挂到当前选中节点', links.length - beforeLinks);
+const newChild = newNodes[1], newGrand = newNodes[2];
+ok(newGrand.text === `见 (node:${newChild.id})`, '正文里的节点链接重映射到新 id', newGrand.text);
+
+const Tree = await import('../tree.js');
+localStorage.setItem('node:canvas:treeCanvas', JSON.stringify({ version: 1, id: 'treeCanvas', name: '树画布', cards: [], links: [], groups: [] }));
+localStorage.setItem('node:canvas:index', JSON.stringify(['treeCanvas']));
+state.currentCanvas = 'treeCanvas';
+await Tree.refreshTree();
+const entries = Tree.allEntries();
+ok(entries.some(e => e.kind === 'canvas' && e.id === 'treeCanvas'), '侧边树接口能列出画布');
+ok(Tree.entryById('treeCanvas') != null, '侧边树按 id 查找画布');
+ok(Tree.confirmDialog instanceof Function, '确认弹窗接口存在');
+
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

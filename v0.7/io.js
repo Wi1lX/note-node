@@ -72,6 +72,14 @@ export function scheduleSave() {
   saveTimer = setTimeout(doSave, 600);
 }
 export function cancelScheduledSave() { clearTimeout(saveTimer); }
+/** 等待所有已排队的保存完成（切换/删除画布前调用，避免旧队列把目录写回来）。 */
+export function flushSaves() { return saving; }
+
+/** 清掉当前画布的节点文件缓存（新建/切换画布时调用，避免把别的画布当成已保存）。 */
+export function resetNodeFileCache() {
+  savedTexts.clear(); savedFiles.clear();
+  lastOutline = null; lastOutlineId = null;
+}
 
 export function doSave() {
   const id = state.currentCanvas;
@@ -88,11 +96,21 @@ export function doSave() {
   const prepared = prepareNodeFiles();
   const payload = serialize();
   const run = async () => {
+    let mdOk = true;
     for (const w of prepared.writes) {
-      try { await writeNodeFile(id, w.name, w.text); } catch (e) { toast('节点文件保存失败: ' + e); }
+      try {
+        await writeNodeFile(id, w.name, w.text);
+        savedTexts.set(w.cardId, w.text);
+        savedFiles.add(w.file);
+      } catch (e) {
+        mdOk = false;
+        toast('节点文件保存失败: ' + e);
+      }
     }
+    // 节点正文没写成功时，不继续写 outline / canvas.json，避免结构文件引用缺失的 md。
+    if (!mdOk) return;
     for (const d of prepared.deletes) {
-      try { await deleteNodeFile(id, d); } catch (e) {}
+      try { await deleteNodeFile(id, d.name); savedFiles.delete(d.file); } catch (e) {}
     }
     if (lastOutlineId !== id || lastOutline !== prepared.outline) {
       try {
@@ -115,6 +133,57 @@ export async function listCanvases() {
     try { name = JSON.parse(localStorage.getItem(CANVAS + id) || '{}').name || id; } catch (e) {}
     return { id, name, updated: 0 };
   });
+}
+
+/** 真实目录树：文件夹 = 无 canvas.json 的目录；画布 = 含 canvas.json 的目录。 */
+export async function listTree() {
+  if (IS_TAURI) return (await tauriCmd('list_tree')) || [];
+  return (await listCanvases()).map(c => ({
+    kind: 'canvas', id: c.id, name: c.name, path: c.id, updated: c.updated || 0,
+  }));
+}
+
+// ---------- 目录树操作（桌面端真实文件系统；浏览器仅支持扁平画布） ----------
+export async function createFolder(parent, name) {
+  if (!IS_TAURI) throw new Error('文件夹仅桌面版支持');
+  return tauriCmd('create_folder', { parent, name });
+}
+
+export async function createCanvasDir(id, name, parent) {
+  if (!IS_TAURI) return { kind: 'canvas', id, name, path: id };
+  return tauriCmd('create_canvas_dir', { id, name, parent });
+}
+
+export async function renameEntry(path, name) {
+  if (!IS_TAURI) {
+    const raw = localStorage.getItem(CANVAS + path);
+    if (raw) {
+      try {
+        const d = JSON.parse(raw); d.name = name;
+        localStorage.setItem(CANVAS + path, JSON.stringify(d));
+      } catch (e) {}
+    }
+    return { kind: 'canvas', id: path, name, path };
+  }
+  return tauriCmd('rename_entry', { path, name });
+}
+
+export async function moveEntry(path, dest) {
+  if (!IS_TAURI) throw new Error('移动仅桌面版支持');
+  return tauriCmd('move_entry', { path, dest });
+}
+
+export async function deleteEntries(paths) {
+  if (!IS_TAURI) {
+    const out = [];
+    for (const p of paths) {
+      localStorage.removeItem(CANVAS + p);
+      writeIndex(readIndex().filter(x => x !== p));
+      out.push({ path: p, ok: true });
+    }
+    return out;
+  }
+  return tauriCmd('delete_entries', { paths });
 }
 
 // ---------- 文字节点文件 ----------
@@ -229,9 +298,8 @@ function prepareNodeFiles() {
     const file = 'md/' + name;
     const text = c.text || '';
     if (c.file !== file || savedTexts.get(c.id) !== text || !savedFiles.has(file)) {
-      writes.push({ name, text });
+      writes.push({ name, file, cardId: c.id, text });
     }
-    savedTexts.set(c.id, text);
     c.file = file;
     current.add(file);
   }
@@ -239,11 +307,9 @@ function prepareNodeFiles() {
   const deletes = [];
   for (const f of [...savedFiles]) {
     if (!currentLower.has(f.toLowerCase())) {
-      if (/^md\//.test(f)) deletes.push(f.slice(3));   // 旧 nodes/ 前缀的历史文件保留，不删新文件
-      savedFiles.delete(f);
+      if (/^md\//.test(f)) deletes.push({ name: f.slice(3), file: f });   // 旧 nodes/ 前缀的历史文件保留，不删新文件
     }
   }
-  for (const f of current) savedFiles.add(f);
   return { writes, deletes, outline: buildOutline() };
 }
 
@@ -252,7 +318,8 @@ export async function cleanupNodeFiles() {
   if (!IS_TAURI) return;
   try {
     const files = (await tauriCmd('list_node_files', { id: state.currentCanvas })) || [];
-    const keep = new Set(cards.filter(c => c.type === 'text' && isLongText(c.text) && c.file).map(c => c.file.replace(/^md\//, '')));
+    // 只要节点还记着这个文件就先保留；读失败/暂时不在内存里也不能删磁盘上的文件。
+    const keep = new Set(cards.filter(c => c.type === 'text' && c.file).map(c => c.file.replace(/^md\//, '')));
     for (const f of files) if (!keep.has(f)) await deleteNodeFile(state.currentCanvas, f);
   } catch (e) {}
 }
@@ -263,12 +330,16 @@ export async function loadCanvas(id) {
   let data;
   try { data = JSON.parse(raw); } catch (e) { return null; }
   if (IS_TAURI) {
-    savedTexts.clear(); savedFiles.clear();
-    lastOutline = null; lastOutlineId = null;
+    resetNodeFileCache();
     // 并行读 md（之前逐个 await 串行，节点多时很慢）
     await Promise.all((data.cards || []).filter(c => c.type === 'text').map(async c => {
       if (c.file) {
-        try { c.text = await readNodeFile(id, c.file.replace(/^md\//, '')); } catch (e) { c.text = c.text || ''; }
+        try {
+          c.text = await readNodeFile(id, c.file.replace(/^md\//, ''));
+        } catch (e) {
+          // 读失败不能当作空文本，否则下一次保存会把空内容写回磁盘。
+          throw new Error('节点文件读取失败: ' + c.file + '（' + e + '）');
+        }
         savedFiles.add(c.file);
       } else {
         c.text = c.text || '';   // 旧格式：正文还在 canvas.json 里
@@ -292,10 +363,10 @@ export async function renameCanvasFile(id, name) {
   if (IS_TAURI) {
     try {
       const r = await tauriCmd('rename_canvas', { id, name });
-      return { id: (r && r.id) || id, name: (r && r.name) || name };
+      return { id: (r && r.id) || id, name: (r && r.name) || name, path: (r && r.path) || '' };
     } catch (e) {
       toast('改名失败: ' + e);
-      return { id, name };
+      throw e;
     }
   }
   try {
@@ -375,4 +446,17 @@ export async function renameAsset(src, title) {
     const r = await tauriCmd('rename_asset', { id: state.currentCanvas, from: String(src).slice(4), title: String(title || '') });
     return r || src;
   } catch (e) { return src; }
+}
+
+/** 复制另一张画布（或当前画布）的图片到当前画布 png/，返回新的 src。 */
+export async function copyAsset(fromId, src) {
+  if (!IS_TAURI || !/^(png|assets)\//.test(String(src))) return src;
+  const name = String(src).replace(/^(png|assets)\//, '');
+  try {
+    const r = await tauriCmd('copy_asset', { fromId, name, toId: state.currentCanvas });
+    return r || src;
+  } catch (e) {
+    toast('图片复制失败: ' + e);
+    throw e;
+  }
 }

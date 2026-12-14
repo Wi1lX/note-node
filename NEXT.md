@@ -1,6 +1,6 @@
 # NEXT · 节点笔记 Node（交接状态）
 
-> 更新：2026-12-14 19:52 · 版本 0.7.0（数据格式 1）
+> 更新：2026-12-15 03:10 · 版本 0.7.0（数据格式 1）
 
 ## 一句话现状
 
@@ -23,13 +23,16 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 | `v0.7/input.js` | 指针与键盘 |
 | `v0.7/settings.js` | 设置页：组框显示、整理布局（对齐列 / 紧凑） |
 | `v0.7/main.js` | 装配、侧边栏/工具栏动作、启动 |
+| `v0.7/tree.js` | 侧边栏目录树：文件夹/画布、拖拽移动、批量删除、确认弹窗 |
+| `v0.7/nodeclip.js` | 节点子树剪贴板：复制选中节点及后代，跨画布粘贴并迁移图片/链接 |
 | `v0.7/dev.cmd` | **双击开发预览**：起服务 + 开浏览器，改完自动刷新 |
 | `v0.7/serve.mjs` | 本地静态服务（127.0.0.1:8790）+ 文件监听 + SSE 自动刷新 |
-| `v0.7/tests/smoke.mjs` | 冒烟测试，147 项，`node tests/smoke.mjs` |
-| `v0.7/tests/markdown.mjs` | Markdown 渲染专项，20 项，`node tests/markdown.mjs` |
+| `v0.7/tests/smoke.mjs` | 冒烟测试，159 项，`node tests/smoke.mjs` |
+| `v0.7/tests/markdown.mjs` | Markdown 渲染专项，37 项，`node tests/markdown.mjs` |
 | `v0.7/tests/importers.mjs` | OPML 导入专项，10 项，`node tests/importers.mjs` |
 | `v0.7/tests/layout.mjs` | 布局专项，22 项，`node tests/layout.mjs` |
 | `v0.7/tests/server.mjs` | 预览服务器自检，9 项，`node tests/server.mjs` |
+| `v0.7/tests/storage.mjs` | 存储布局专项，17 项，`node tests/storage.mjs` |
 | `desktop/src-tauri/src/main.rs` | Rust：文件读写、开窗口 |
 | `desktop/src-tauri/tauri.conf.json` | 窗口配置；前端指向 `../../v0.7` |
 | `desktop/src-tauri/icons/` | 图标 |
@@ -46,15 +49,15 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 D:\Code\Practice\DSH_project\note-node\v0.7\dev.cmd
 
 # 也可以手动起（端口 8790）
-cd D:\Code\Practice\DSH_project\note-node\v0.6
+cd D:\Code\Practice\DSH_project\note-node\v0.7
 node serve.mjs --open
 
 # 冒烟测试（Node 里跑，不需要浏览器）
-cd D:\Code\Practice\DSH_project\note-node\v0.6
+cd D:\Code\Practice\DSH_project\note-node\v0.7
 node tests/smoke.mjs
 
 # 预览服务器自检（静态服务 + 自动刷新）
-cd D:\Code\Practice\DSH_project\note-node\v0.6
+cd D:\Code\Practice\DSH_project\note-node\v0.7
 node tests/server.mjs
 
 # 编译并替换 App 里的 exe（不动数据）
@@ -93,26 +96,27 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 - 多选：鼠标框选、Shift+点击、**Shift+方向键**（从光标出发，连按一路延伸）
 - 父子约束：**一个节点只有一个父级**；连父子时自动替换旧父级，连成环会被拒绝
 - 设置页：工具栏「设置」。组框显示、整理布局、整理模式；配置存 localStorage，重启仍在
-- 存储：笔记库在 exe 同级 `NodeNotesData/`；**文件名用画布 id**（`c<时间><随机>`），显示名存在 JSON 的 `name` 里，改名不挪文件；自动保存 600ms
-- 侧边栏：多画布、新建/重命名/删除、打开文件夹；列表用 data-id + 事件委托，画布名里有引号也不会坏
+- 存储：笔记库在 exe 同级 `NodeNotesData/`；画布目录用显示名命名，内部保留稳定 `id`（`c<时间><随机>`）供链接/内容引用；外部重命名或移动目录后按 id 自动重绑；自动保存 600ms
+- 侧边栏：目录树（文件夹可嵌套，画布放在目录里），只展示文件夹/画布；新建/重命名/拖拽移动/批量删除/右键菜单，删除前有应用内二次确认
+- 剪贴板：Ctrl+C 复制选中节点整棵子树，Ctrl+V 跨画布粘贴（新 id、内部链接重映射、图片复制到当前画布）
 - 连线：贝塞尔曲线，从父节点右侧平着出、子节点左侧平着进
 
 ## 已知问题 / 待办
 
 | 优先级 | 事项 |
 |---|---|
-| 高 | 幕布式快捷键补齐（Alt 系、多选操作） |
+| 中 | 外部打开链接（Edge 提权/未响应弹窗问题，本轮暂缓） |
 | 中 | 整理时组内位置保持，但组的包围盒过大仍会占空间（设置里打开组框可查看） |
-| 中 | 图片以 base64 存在 JSON 里，大图会让文件变大 |
+| 中 | 图片编辑产生的旧资源文件不会自动清理（孤儿文件） |
 | 低 | 组框只能整体切换显示，不能只显示某一个 |
 | 低 | 打包警告 `.rsrc merge failure: multiple non-default manifests`，暂未影响运行 |
 
 
 ## 下一步目标
 
-1, 加入"crtl+f"搜索节点的功能
-2, 大修原来的文本节点, 想办法创建一个能支持markdown文档的节点。
-3，侧边栏可以建立文件夹，并和data文件夹的格式同步
+1, ~~加入"crtl+f"搜索节点的功能~~（已完成）
+2, ~~大修原来的文本节点, 想办法创建一个能支持markdown文档的节点。~~（已完成）
+3，~~侧边栏可以建立文件夹，并和data文件夹的格式同步~~（已完成）
 4，手机端，平板鸿蒙端可读操作
 5，同步的探索
 
@@ -120,15 +124,18 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 ## 操作备忘
 
 - 启动：WebView2 用户数据目录单独放在 `%LOCALAPPDATA%\node-note\webview`（tauri.conf 的 `dataDirectory`），不再用 `%LOCALAPPDATA%\com.node.note`。原因：曾经用管理员运行会把旧目录标成高完整性级别，普通权限写不进去，表现是窗口一闪就退。启动日志写到 `%TEMP%\node-note-boot.log`，崩溃时先看它。
-- 聚焦/进入节点：选中节点按 `zv`，它变成临时根，只显示它的子树；`zb` / `Esc` 退出并恢复原视图；顶部路径条（在工具栏下方）可点任意一级跳转。不重排布局、不改数据。- 命名同步：根节点文字 ↔ 侧边栏名字 ↔ 数据目录里的画布文件夹名。改根节点（编辑结束/撤销重做）或点「重命名当前」都会同步；新建和导入直接按名字建目录。重名自动加「 2」「 3」，非法字符替换成 `_`，目录名限 60 字。启动时会把旧的 id 命名目录统一改成名字目录。
+- 聚焦/进入节点：选中节点按 `zv`，它变成临时根，只显示它的子树；`zb` / `Esc` 退出并恢复原视图；顶部路径条（在工具栏下方）可点任意一级跳转。不重排布局、不改数据。
+- 命名同步：改根节点或点「重命名当前」会同步侧边栏/目录名；新建和导入按名字建目录。重名自动加「 2」「 3」，非法字符替换成 `_`。现在画布目录名只是展示名，改目录名或移动到别的文件夹后，程序按 `canvas.json` 里的 id 找回画布；启动不再把 id 目录强行改成名字目录。删除画布/文件夹前有二次确认，直接永久删除，不进回收站。
 - 键位：Esc 取消 · hjkl/方向键 导航 · Shift+方向 加选 · Enter/i 编辑 · Tab 建子 · o 建同级 · x 删 · H J K L 挪节点（仅手动模式）· u 撤销 · = - 缩放图片 · za 整棵展开/收起 · zv 进入节点 / zb 退出 · G 最新节点 · Ctrl+V 粘贴 · R / Ctrl+R 整理 · g r 整理选中 · gb 绑定/解绑切换 · c 连子 / d 断子 · gg 回根
 - 鼠标：右键拖平移 · 普通滚轮上下移动 · Ctrl+滚轮缩放（以光标为中心） · 左键框选 · 右键双击节点 = 折叠该节点
 - 数据位置（v0.7 起，一画布一目录）：
   ```
   App/NodeNotesData/
-    canvases/<画布 id>/
-      canvas.json      ← 纯文本，可手改；显示名在 name 字段
-      assets/*.png     ← 这个画布自己的图片
+    canvases/<文件夹>/<画布名>/
+      canvas.json      ← 纯文本，可手改；id 稳定，name 是显示名
+      outline.md       ← 自动生成的大纲（整棵树）
+      md/<标题>.md     ← 多行文字节点正文
+      png/<标题>.ext   ← 这个画布自己的图片
   ```
   不再有多个画布共用的全局 assets。旧结构（扁平 `canvases/*.json` + 全局 `assets/`）在启动时自动迁移：先备份到 `_backup_migrate_<时间戳>/`，再按引用把图片分发到各画布目录，原全局目录改名 `_old_assets_<时间戳>/`。有图片找不到时不会移走全局目录。
 - 设置：`localStorage['node:settings']`（Tauri 的 WebView2 会自己持久化）
@@ -156,6 +163,15 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 - **文字节点 Markdown**：`text` 直接存 Markdown 源码；`renderText` 用 `markdown.js` 渲染；双击/Enter 显示源码编辑，失焦后渲染。固定宽度（可拖），高度自动；新节点初始宽 44px。
 - 测试：smoke 141、markdown 20、layout 22、importers 10、server 9。
 - 已知：图片编辑产生的旧资源文件不会自动清理（孤儿文件）；撤销图片编辑只回退引用，不回退文件。
+
+## v0.7 稳定版变更（2026-12-15）
+
+- **侧边栏文件系统目录树**：`NodeNotesData/canvases/` 是唯一事实源；文件夹 = 无 `canvas.json` 的目录，画布 = 含 `canvas.json` 的目录，`md/`/`png/`/`outline.md` 等内部内容不显示在树里。支持新建文件夹/画布、重命名、拖拽移动、批量删除、右键菜单、F2 重命名、展开状态记忆。
+- **稳定 id / 路径分离**：画布 id 存在 `canvas.json`，目录名可外部重命名/移动；Rust 端按 id 递归定位画布，切换时刷新目录树，看不到当前画布时提示并回到根目录。
+- **永久删除 + 二次确认**：删除画布或文件夹前弹应用内确认框（列出受影响的画布），批量删除直接删除目录，不提供应用内回收站；删除前等待排队保存完成。
+- **节点树剪贴板**：Ctrl+C 复制选中节点及后代，Ctrl+V 跨画布粘贴；节点用新 id，正文 `(node:ID)` 链接重映射，图片复制到目标画布 `png/`，失败保留原引用并提示；剪贴板同时写 HTML 和缩进文本大纲。
+- **保存安全**：长文档/md 写入失败不再更新已保存缓存、也不继续写 `canvas.json`；加载 md 失败直接报错而不是当成空文本；`cleanupNodeFiles` 不再删除可见引用之外的 md；Rust 写 `canvas.json` 改为原子写入（临时文件 + ReplaceFile/MoveFileEx）；重命名/移动画布时根节点若等于旧画布名则同步新名。
+- **测试**：smoke 159、markdown 37、layout 22、importers 10、server 9、storage 17（共 254），Rust `tree_ops_roundtrip` 1 项通过；release GNU 构建成功并部署 `App/node-note.exe`（2026-12-15 03:09）。
 
 
 ## 后续（v0.7 尾声）

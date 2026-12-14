@@ -5,6 +5,7 @@ import { settings } from './settings.js';
 import { saveAsset, toPngDataUrl, toast, tauriCmd, doSave } from './io.js';
 import { openSearch } from './search.js';
 import { capturePointer, releasePointer } from './pointer.js';
+import { copySelectedTree, parseTreeClipboard, pasteTreePayload } from './nodeclip.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus, selectOnly, selectedCard,
   startEditing, locateRoot, locateNewest, ensureVisible, centerOnCard,
@@ -267,6 +268,10 @@ export function bindKeys() {
       return nudge(d[0], d[1]);
     }
     if (mod && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); openSearch(); return; }
+    if (mod && (e.key === 'c' || e.key === 'C')) {
+      if (selected.size) { e.preventDefault(); copySelectedTree(); }
+      return;
+    }
     if (mod) return;
 
     // z 前缀
@@ -327,8 +332,16 @@ async function onPaste(e) {
     .filter(it => it.kind === 'file' && /^image\//.test(it.type))
     .map(it => (it.getAsFile ? it.getAsFile() : it)).filter(Boolean);
   const text = dt.getData ? (dt.getData('text/plain') || '') : '';
-  if (!files.length && !text.trim()) return;
+  const html = dt.getData ? (dt.getData('text/html') || '') : '';
+  if (!files.length && !text.trim() && !html.trim()) return;
   e.preventDefault();
+
+  // 本应用复制的节点子树（HTML/标记格式）→ 跨画布恢复整棵子树与资源。
+  const tree = parseTreeClipboard(html, text);
+  if (tree) {
+    await pasteTreePayload(tree);
+    return;
+  }
 
   const parent = selectedCard() || cardById(state.ROOT_ID);
   if (!parent) return;
@@ -353,4 +366,17 @@ async function onPaste(e) {
   centerOnCard(card);
 }
 
-export function bindPaste() { window.addEventListener('paste', onPaste); }
+function onCopy(e) {
+  if (state.mode === 'edit') return;
+  const t = e.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+  if (document.body.classList.contains('settings-open') || document.body.classList.contains('editor-open')) return;
+  if (!selected.size) return;
+  e.preventDefault();
+  copySelectedTree();
+}
+
+export function bindPaste() {
+  window.addEventListener('paste', onPaste);
+  window.addEventListener('copy', onCopy);
+}

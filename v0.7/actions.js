@@ -412,6 +412,7 @@ export function scheduleRootRename(delay) {
 }
 
 async function applyCanvasName(name) {
+  const prevName = state.currentName;
   nameSyncing = true;
   try {
     cancelScheduledSave();                 // 别让待执行的保存往旧目录写副本
@@ -420,9 +421,14 @@ async function applyCanvasName(name) {
       state.currentCanvas = r.id;
       localStorage.setItem('node:last', r.id);
     }
+    if (r.path != null) state.currentPath = r.path;
     state.currentName = r.name || name;
-    if (refreshListHook) refreshListHook();
-  } catch (e) { /* 改名失败不影响内容 */ } finally {
+    try { if (refreshListHook) await refreshListHook(); } catch (e) {}
+    return true;
+  } catch (e) {
+    state.currentName = prevName;
+    return false;
+  } finally {
     nameSyncing = false;
     scheduleSave();
   }
@@ -441,6 +447,7 @@ export async function renameCurrentCanvas(next) {
   const name = String(next || '').trim();
   if (!name || !state.currentCanvas || name === state.currentName) return;
   const root = cardById(state.ROOT_ID);
+  const oldText = root ? root.text : '';
   if (root && root.text !== name) {
     withHistory('改名', () => {
       root.text = name;
@@ -449,8 +456,12 @@ export async function renameCurrentCanvas(next) {
       refreshVisibility(); redrawEdges(); scheduleSave();
     });
   }
-  state.currentName = name;
-  await applyCanvasName(name);
+  const ok = await applyCanvasName(name);
+  if (!ok && root) {
+    root.text = oldText;
+    if (root.body) root.body.textContent = oldText;
+    scheduleSave();
+  }
 }
 
 // ================= 加载 / 清空 =================
@@ -464,7 +475,11 @@ export function restoreFrom(json) {
     cards.push({ id: c.id, type: c.type, x: c.x, y: c.y, w: c.w, text: c.text || '', file: c.file || '', src: c.src || null, ratio: c.ratio || 1, title: c.title || '', titleShow: !!c.titleShow, wManual: !!c.wManual, collapsed: !!c.collapsed });
   }
   for (const l of (data.links || [])) links.push({ parent: l.parent, child: l.child });
-  for (const g of (data.groups || [])) groups.push({ id: g.id, members: g.members.slice() });
+  for (const g of (data.groups || [])) {
+    groups.push({ id: g.id, members: g.members.slice() });
+    const m = /^g(\d+)$/.exec(String(g.id || ''));
+    if (m) state.seq = Math.max(state.seq, Number(m[1]));
+  }
   state.ROOT_ID = data.rootId;
   for (const c of cards) {
     if (c.type === 'image') { renderImage(c); attachResize(c.el, c); } else { renderText(c); attachResize(c.el, c); }
