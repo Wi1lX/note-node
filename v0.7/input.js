@@ -6,6 +6,7 @@ import { saveAsset, toPngDataUrl, toast, tauriCmd, doSave } from './io.js';
 import { openSearch } from './search.js';
 import { capturePointer, releasePointer } from './pointer.js';
 import { copySelectedTree, parseTreeClipboard, pasteTreePayload } from './nodeclip.js';
+import { groupRepId } from './graph.js';
 import {
   applyView, screenToWorld, refreshSelection, updateStatus, selectOnly, selectedCard,
   startEditing, locateRoot, locateNewest, ensureVisible, centerOnCard,
@@ -343,7 +344,8 @@ async function onPaste(e) {
     return;
   }
 
-  const parent = selectedCard() || cardById(state.ROOT_ID);
+  const rawParent = selectedCard() || cardById(state.ROOT_ID);
+  const parent = rawParent ? (cardById(groupRepId(rawParent.id)) || rawParent) : null;
   if (!parent) return;
 
   if (files.length) {

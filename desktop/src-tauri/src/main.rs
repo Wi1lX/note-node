@@ -563,6 +563,159 @@ fn list_canvases() -> Result<Vec<CanvasEntry>, String> {
     Ok(out)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchHit {
+    canvas_id: String,
+    canvas_name: String,
+    canvas_path: String,
+    card_id: serde_json::Value,
+    kind: String,
+    title: String,
+    text: String,
+}
+
+fn collect_canvas_paths(entries: &[TreeEntry], out: &mut Vec<(String, String, String)>) {
+    for e in entries {
+        if e.kind == "canvas" {
+            out.push((
+                e.id.clone().unwrap_or_default(),
+                e.name.clone(),
+                e.path.clone(),
+            ));
+        } else if let Some(children) = &e.children {
+            collect_canvas_paths(children, out);
+        }
+    }
+}
+
+fn search_title(text: &str) -> String {
+    let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+    let hashes = line.chars().take_while(|&c| c == '#').count();
+    if hashes > 0 && hashes <= 6 {
+        let rest: String = line.chars().skip(hashes).collect();
+        if !rest.is_empty()
+            && rest
+                .chars()
+                .next()
+                .map(|c| c.is_whitespace())
+                .unwrap_or(false)
+        {
+            return rest.trim().to_string();
+        }
+    }
+    line.to_string()
+}
+
+fn read_card_body(dir: &Path, card: &serde_json::Value) -> String {
+    let inline = card.get("text").and_then(|v| v.as_str()).unwrap_or("");
+    let file = card.get("file").and_then(|v| v.as_str()).unwrap_or("");
+    if file.is_empty() {
+        return inline.to_string();
+    }
+    let rel = file.replace('\\', "/");
+    let name = if let Some(rest) = rel.strip_prefix("md/") {
+        Some(rest)
+    } else if let Some(rest) = rel.strip_prefix("nodes/") {
+        Some(rest)
+    } else {
+        None
+    };
+    if let Some(rest) = name {
+        if let Some(file_name) = Path::new(rest).file_name() {
+            let p = dir.join("md").join(file_name);
+            if let Ok(s) = fs::read_to_string(&p) {
+                return s;
+            }
+            let old = dir.join("nodes").join(file_name);
+            if let Ok(s) = fs::read_to_string(old) {
+                return s;
+            }
+        }
+    }
+    inline.to_string()
+}
+
+/// 全库搜索：递归扫描 canvases/ 下所有画布的节点标题与正文（长文档读 md/ 文件）。
+#[tauri::command]
+fn search_canvases(query: String) -> Result<Vec<SearchHit>, String> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let _ = migrate_inner();
+    let root = canvases_root()?;
+    let tree = scan_tree(&root, &root, 0)?;
+    let mut canvases = Vec::new();
+    collect_canvas_paths(&tree, &mut canvases);
+    let mut out = Vec::new();
+    for (entry_id, entry_name, entry_path) in canvases {
+        let dir = match resolve_under_canvases(&root, &entry_path) {
+            Ok(d) => d,
+            Err(_) => continue,
+        };
+        let v = match read_canvas_value(&dir.join("canvas.json")) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+        let canvas_id = v
+            .get("id")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| entry_id.clone());
+        let cards = match v.get("cards").and_then(|c| c.as_array()) {
+            Some(c) => c,
+            None => continue,
+        };
+        for c in cards {
+            let kind = c.get("type").and_then(|x| x.as_str()).unwrap_or("text");
+            let is_image = kind == "image";
+            let card_id = c.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            let title;
+            let body;
+            if is_image {
+                let raw = c
+                    .get("title")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                body = raw.clone();
+                title = if raw.is_empty() {
+                    "图片".to_string()
+                } else {
+                    raw.clone()
+                };
+            } else {
+                let full = read_card_body(&dir, c);
+                let raw_title = search_title(&full);
+                title = if raw_title.is_empty() {
+                    "未命名".to_string()
+                } else {
+                    raw_title
+                };
+                body = full;
+            }
+            let tl = title.to_lowercase();
+            let bl = body.to_lowercase();
+            if !tl.contains(&q) && !bl.contains(&q) {
+                continue;
+            }
+            out.push(SearchHit {
+                canvas_id: canvas_id.clone(),
+                canvas_name: entry_name.clone(),
+                canvas_path: entry_path.clone(),
+                card_id,
+                kind: kind.to_string(),
+                title,
+                text: body,
+            });
+        }
+    }
+    Ok(out)
+}
+
 #[tauri::command]
 fn load_canvas(id: String) -> Result<String, String> {
     if let Some(dir) = find_canvas_dir_by_id(&id)? {
@@ -1112,9 +1265,16 @@ mod tests {
 
         let mut v: serde_json::Value =
             serde_json::from_str(&load_canvas(id.clone()).unwrap()).unwrap();
+        write_node_file(
+            id.clone(),
+            "长文档.md".into(),
+            "# 长文档独有内容\n\n正文第二行".into(),
+        )
+        .unwrap();
         v["rootId"] = serde_json::json!(1);
         v["cards"] = serde_json::json!([
-            {"id": 1, "type": "text", "x": 0, "y": 0, "w": 220, "text": "笔记 1"}
+            {"id": 1, "type": "text", "x": 0, "y": 0, "w": 220, "text": "笔记 1"},
+            {"id": 2, "type": "text", "x": 0, "y": 100, "w": 220, "file": "md/长文档.md"}
         ]);
         save_canvas(id.clone(), serde_json::to_string(&v).unwrap()).unwrap();
 
@@ -1125,6 +1285,14 @@ mod tests {
             serde_json::from_str(&load_canvas(id.clone()).unwrap()).unwrap();
         assert_eq!(loaded["name"], "改名后");
         assert_eq!(loaded["cards"][0]["text"], "改名后");
+
+        let hits = search_canvases("独有内容".into()).unwrap();
+        assert!(hits
+            .iter()
+            .any(|h| h.card_id == serde_json::json!(2)
+                && h.canvas_id == id
+                && h.title.contains("独有内容")
+                && h.canvas_path == renamed_path));
 
         let id2 = "c_test_2".to_string();
         let canvas2 = create_canvas_dir(id2.clone(), "目标".into(), folder_path.clone()).unwrap();
@@ -1153,9 +1321,22 @@ mod tests {
             .iter()
             .any(|e| e.kind == "canvas" && e.id.as_deref() == Some(&id)));
 
-        let out = delete_entries(vec![folder_path.clone()]).unwrap();
+        let top = create_folder(String::new(), "项目".into()).unwrap();
+        let top_path = top["path"].as_str().unwrap().to_string();
+        let nested = move_entry(folder_path.clone(), top_path.clone()).unwrap();
+        assert_eq!(nested["path"], "项目/学习");
+        let tree = list_tree().unwrap();
+        let project = tree.iter().find(|e| e.path == top_path).unwrap();
+        assert!(project
+            .children
+            .as_ref()
+            .unwrap()
+            .iter()
+            .any(|e| e.path == "项目/学习"));
+
+        let out = delete_entries(vec![top_path.clone()]).unwrap();
         assert_eq!(out[0]["ok"], true);
-        assert!(!root.join("canvases").join("学习").exists());
+        assert!(!root.join("canvases").join("项目").exists());
 
         let _ = fs::remove_dir_all(&root);
         std::env::remove_var("NODENOTE_VAULT");
@@ -1442,6 +1623,8 @@ fn main() {
                 "node-note",
                 tauri::WebviewUrl::App("index.html".into()),
             )
+            // 侧边栏用 HTML5 拖拽移动画布/文件夹；启用系统拖放会拦截页面拖拽事件。
+            .disable_drag_drop_handler()
             .title("Node 笔记")
             .inner_size(1440.0, 900.0)
             .resizable(true)
@@ -1463,6 +1646,7 @@ fn main() {
             sync_canvas_names,
             list_canvases,
             list_tree,
+            search_canvases,
             create_folder,
             create_canvas_dir,
             rename_entry,

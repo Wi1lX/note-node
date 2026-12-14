@@ -1,6 +1,6 @@
 // 设置页：覆盖层 + localStorage。只碰 DOM 和存储，不依赖其它模块。
 const KEY = 'node:settings';
-export const settings = { showGroups: false, layout: 'columns', mode: 'auto' };
+export const settings = { showGroups: false, showGroupReps: false, layout: 'columns', mode: 'auto' };
 
 const LAYOUTS = [
   ['columns', '对齐列：同层同一个 x，整齐但宽节点会推远整层'],
@@ -18,6 +18,7 @@ function load() {
     const s = JSON.parse(localStorage.getItem(KEY) || 'null');
     if (!s) return;
     if (typeof s.showGroups === 'boolean') settings.showGroups = s.showGroups;
+    if (typeof s.showGroupReps === 'boolean') settings.showGroupReps = s.showGroupReps;
     if (LAYOUTS.some(o => o[0] === s.layout)) settings.layout = s.layout;
     if (MODES.some(o => o[0] === s.mode)) settings.mode = s.mode;
   } catch (e) {}
@@ -25,6 +26,7 @@ function load() {
 
 export function applySettings() {
   document.body.classList.toggle('show-groups', !!settings.showGroups);
+  document.body.classList.toggle('show-group-reps', !!settings.showGroupReps);
 }
 
 let layer = null;
@@ -47,6 +49,7 @@ export function openSettings() {
   layer.innerHTML = `<div class="settings-panel">
     <div class="settings-title">设置</div>
     <label class="settings-row"><input type="checkbox" id="set-groups"${settings.showGroups ? ' checked' : ''}/><span>显示组框</span></label>
+    <label class="settings-row"><input type="checkbox" id="set-group-reps"${settings.showGroupReps ? ' checked' : ''}/><span>显示组代表标记</span></label>
     <div class="settings-block"><div class="settings-label">整理布局</div>${radios('set-layout', LAYOUTS, settings.layout)}</div>
     <div class="settings-block"><div class="settings-label">整理模式</div>${radios('set-mode', MODES, settings.mode)}</div>
     <div class="settings-hint">Esc 关闭 · 排版模式下次整理时生效</div>
@@ -55,6 +58,9 @@ export function openSettings() {
   layer.addEventListener('pointerdown', e => { if (e.target === layer) closeSettings(); });
   layer.querySelector('#set-groups').addEventListener('change', e => {
     settings.showGroups = !!e.target.checked; applySettings(); persist();
+  });
+  layer.querySelector('#set-group-reps').addEventListener('change', e => {
+    settings.showGroupReps = !!e.target.checked; applySettings(); persist();
   });
   for (const [name, key] of [['set-layout', 'layout'], ['set-mode', 'mode']]) {
     layer.querySelectorAll(`input[name="${name}"]`).forEach(r => r.addEventListener('change', () => {

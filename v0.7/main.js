@@ -2,7 +2,7 @@
 import { cards, view, state, cardById } from './state.js';
 import { applyView, locateRoot, updateStatus, selectOnly, startEditing, centerOnCard } from './render.js';
 import {
-  addTextNode, clearAll, restoreFrom, defaultParent, bindSelected, unbindSelected, unlinkSelected,
+  addTextNode, clearAll, restoreFrom, defaultParent, bindSelected, unbindSelected, unlinkSelected, setGroupRep,
   deleteSelected, enterMode, addImageNode, childDropPoint, buildTree, runTidy,
   renameCurrentCanvas, setRefreshListHook, resetFocus, cleanupCanvasAssets,
 } from './actions.js';
@@ -161,16 +161,37 @@ async function handleRename(path, name) {
   }
 }
 
-async function handleMove(path, dest) {
-  const entry = entryByPath(path);
-  if (!entry) return;
+async function handleMove(paths, dest) {
+  const list = Array.isArray(paths) ? paths : [paths];
+  const entries = [];
+  for (const p of list) {
+    const e = entryByPath(p);
+    if (e) entries.push(e);
+  }
+  const top = [];
+  for (const e of entries.sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path))) {
+    if (!top.some(t => isWithin(e, t.path))) top.push(e);
+  }
+  if (!top.length) return;
   if (state.currentCanvas) {
     cancelScheduledSave();
     await doSave();
   }
-  await moveEntry(path, dest || '');
+  const target = dest || '';
+  let failed = 0;
+  for (const e of top) {
+    if (parentOfPath(e.path) === target) continue;
+    try {
+      await moveEntry(e.path, target);
+    } catch (err) {
+      failed++;
+      toast('移动失败: ' + err);
+    }
+  }
   await refreshTree();
-  if (dest) expandFolder(dest);
+  if (target) expandFolder(target);
+  if (failed) toast(`有 ${failed} 项移动失败`);
+  else if (top.length > 1) toast(`已移动 ${top.length} 项`);
 }
 
 async function requestDelete(paths) {
@@ -360,7 +381,7 @@ Object.assign(window, {
   treeNewCanvas, treeNewFolder, treeRename, treeDelete, treeToggleBatch,
   treeRefresh: () => rescanTree(), refreshTree: () => rescanTree(),
   addText, pickImage, insertImage, pickImport, importFile,
-  bindSelected, unbindSelected, unlinkSelected, enterMode, deleteSelected,
+  bindSelected, unbindSelected, unlinkSelected, setGroupRep, enterMode, deleteSelected,
   locateRoot, openCanvas, openSettings,
 });
 

@@ -185,7 +185,7 @@ ok(/^c[0-9a-z]+$/.test(state.currentCanvas), '画布用 id 不用名字', state.
 ok(store.has('node:canvas:' + state.currentCanvas), '启动后已经存过盘', state.currentCanvas);
 
 const onclickNames = ['newCanvas', 'renameCanvas', 'removeCanvas', 'openVault', 'addText', 'pickImage',
-  'insertImage', 'bindSelected', 'unbindSelected', 'unlinkSelected', 'enterMode', 'deleteSelected',
+  'insertImage', 'bindSelected', 'unbindSelected', 'unlinkSelected', 'setGroupRep', 'enterMode', 'deleteSelected',
   'locateRoot', 'openCanvas', 'openSettings'];
 const missing = onclickNames.filter(n => typeof win[n] !== 'function');
 ok(missing.length === 0, 'index.html 内联 onclick 需要的函数都挂在 window 上', missing);
@@ -789,7 +789,11 @@ const newChild = newNodes[1], newGrand = newNodes[2];
 ok(newGrand.text === `见 (node:${newChild.id})`, '正文里的节点链接重映射到新 id', newGrand.text);
 
 const Tree = await import('../tree.js');
-localStorage.setItem('node:canvas:treeCanvas', JSON.stringify({ version: 1, id: 'treeCanvas', name: '树画布', cards: [], links: [], groups: [] }));
+localStorage.setItem('node:canvas:treeCanvas', JSON.stringify({
+  version: 1, id: 'treeCanvas', name: '树画布',
+  cards: [{ id: 1, type: 'text', x: 0, y: 0, w: 220, text: '跨画布关键词 A' }],
+  links: [], groups: [],
+}));
 localStorage.setItem('node:canvas:index', JSON.stringify(['treeCanvas']));
 state.currentCanvas = 'treeCanvas';
 await Tree.refreshTree();
@@ -797,6 +801,175 @@ const entries = Tree.allEntries();
 ok(entries.some(e => e.kind === 'canvas' && e.id === 'treeCanvas'), '侧边树接口能列出画布');
 ok(Tree.entryById('treeCanvas') != null, '侧边树按 id 查找画布');
 ok(Tree.confirmDialog instanceof Function, '确认弹窗接口存在');
+ok(Tree.treeMove instanceof Function, '移动到文件夹接口存在');
+
+localStorage.setItem('node:canvas:treeCanvasB', JSON.stringify({
+  version: 1, id: 'treeCanvasB', name: '另一画布',
+  cards: [{ id: 1, type: 'text', x: 0, y: 0, w: 220, text: '跨画布关键词命中' }],
+  links: [], groups: [],
+}));
+localStorage.setItem('node:canvas:index', JSON.stringify(['treeCanvas', 'treeCanvasB']));
+const hits = await ioMod.searchCanvases('跨画布关键词');
+ok(hits.some(h => h.canvasId === 'treeCanvas') && hits.some(h => h.canvasId === 'treeCanvasB'),
+  '全库搜索在浏览器模式覆盖所有画布', hits);
+
+console.log('\n[40] 自动模式下收起 / 展开后全局整理');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const cgParent = actions.addTextNode(0, 0, 'CG', null);
+state.ROOT_ID = cgParent.id;
+const cgKid = actions.addTextNode(300, 0, 'CGK', cgParent);
+const cgFar = actions.addTextNode(9000, 9000, 'CGF', null);
+state.suppressHistory = false;
+S0.settings.mode = 'auto';
+cgFar.x = 7777; cgFar.y = 7777;
+actions.setCollapsedOf(cgParent, true);
+ok(cgParent.collapsed === true && cgFar.x !== 7777, '收起后自动全局整理', { x: cgFar.x, y: cgFar.y });
+actions.undo();
+ok(cgParent.collapsed === false && cgFar.x === 7777 && cgFar.y === 7777,
+  '一次撤销同时恢复折叠和整理位移', { x: cgFar.x, y: cgFar.y });
+
+selected.clear(); selected.add(cgParent.id);
+actions.toggleOneLevel();
+ok(cgParent.collapsed === true && cgFar.x !== 7777, '展开一层折叠后自动全局整理', { x: cgFar.x, y: cgFar.y });
+cgFar.x = 8888; cgFar.y = 8888;
+actions.toggleSubtree();
+ok(cgParent.collapsed === false && cgFar.x !== 8888, '整棵展开后自动全局整理', { x: cgFar.x, y: cgFar.y });
+
+console.log('\n[41] 组代表：组外父子只挂代表');
+const { groupRepId, isGroupRep } = await import('../graph.js');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const grRoot = actions.addTextNode(0, 0, 'GR', null);
+state.ROOT_ID = grRoot.id;
+const grA = actions.addTextNode(200, 0, 'A', grRoot);
+const grB = actions.addTextNode(200, 100, 'B', grRoot);
+const grX = actions.addTextNode(400, 0, 'X', grA);
+state.suppressHistory = false;
+selected.clear(); selected.add(grA.id); selected.add(grB.id);
+actions.bindSelected();
+let grp = groups[0];
+ok(grp && grp.rep === grA.id && grp.members[0] === grA.id, '绑定后默认第一个选中节点为组代表', grp && grp.rep);
+ok(links.filter(l => l.child === grA.id).length === 1 && !links.some(l => l.child === grB.id),
+  '组外只保留代表的父边', links);
+ok(groupRepId(grB.id) === grA.id && isGroupRep(grA.id) && !isGroupRep(grB.id), '组成员映射到代表');
+
+const grBKid = actions.addTextNode(400, 100, 'BK', grB);
+ok(links.some(l => l.parent === grA.id && l.child === grBKid.id) && !links.some(l => l.parent === grB.id),
+  '从组成员新建子节点挂到代表');
+const grY = actions.addTextNode(900, 300, 'Y', null);
+actions.reparent(grY.id, grB.id);
+ok(links.some(l => l.parent === grA.id && l.child === grY.id), '换父级目标映射到代表');
+
+selected.clear(); selected.add(grB.id);
+actions.setGroupRep();
+grp = groups[0];
+ok(grp.rep === grB.id, '可以把其他成员设为组代表', grp.rep);
+ok(!links.some(l => l.parent === grA.id || l.child === grA.id), '调整代表后旧代表不再参与父子');
+ok(links.some(l => l.parent === grB.id && l.child === grY.id)
+  && links.some(l => l.parent === grB.id && l.child === grBKid.id), '组外的父子边全部转到新代表');
+ok(links.some(l => l.parent === grRoot.id && l.child === grB.id), '父边转到新代表');
+actions.undo();
+grp = groups[0];
+ok(grp.rep === grA.id && links.some(l => l.parent === grA.id && l.child === grY.id),
+  '撤销恢复旧代表与父子连线', grp.rep);
+
+const grD = actions.addTextNode(200, 200, 'D', grRoot);
+selected.clear(); selected.add(grA.id); selected.add(grD.id);
+actions.bindSelected();
+ok(groups[0].rep === grA.id && groups[0].members.includes(grD.id), '合并新成员保留原代表');
+selected.clear(); selected.add(grA.id);
+actions.deleteSelected();
+ok(groups.length === 1 && groups[0].rep === groups[0].members[0] && !groups[0].members.includes(grA.id),
+  '删除代表后顺延成新代表', { len: groups.length, rep: groups[0] && groups[0].rep, members: groups[0] && groups[0].members.slice() });
+ok(!links.some(l => l.parent === grA.id || l.child === grA.id), '删除代表后无悬空父子边');
+
+selected.clear(); selected.add(grRoot.id); selected.add(grD.id);
+actions.bindSelected();
+ok(groups[0].rep === grRoot.id, '包含根节点的组强制由根节点担任代表', groups[0].rep);
+selected.clear(); selected.add(grD.id);
+actions.setGroupRep();
+ok(groups[0].rep === grRoot.id, '根节点组不能把代表改成其他成员');
+
+const grJson = JSON.parse(serialize());
+ok(grJson.groups.some(g => g.rep === grRoot.id), '序列化保存组代表');
+actions.restoreFrom(serialize());
+ok(groups.length === 1 && groups[0].rep === grRoot.id, '加载后恢复组代表');
+ok(grRoot.el && grRoot.el.classList.contains('is-group-rep')
+  && grD.el && !grD.el.classList.contains('is-group-rep'), '组代表卡片带标记类');
+ok(!!grRoot.el.querySelector('.group-rep-badge'), '卡片渲染组代表小标记');
+S0.settings.showGroupReps = true; S0.applySettings();
+ok(document.body.classList.contains('show-group-reps'), '设置控制组代表标记显示');
+S0.settings.showGroupReps = false; S0.applySettings();
+
+console.log('\n[42] 折叠节点与绑定组：整组不拆分、新拖入不隐藏');
+state.suppressHistory = true;
+actions.clearAll(); state.seq = 0;
+const fcRoot = actions.addTextNode(0, 0, 'FR', null);
+state.ROOT_ID = fcRoot.id;
+const fcP = actions.addTextNode(260, 0, 'FP', fcRoot);
+const fcKid = actions.addTextNode(500, 0, 'FK', fcP);
+const fcA = actions.addTextNode(520, 0, 'FA', fcRoot);
+const fcB = actions.addTextNode(520, 80, 'FB', fcRoot);
+state.suppressHistory = false;
+S0.settings.mode = 'auto';
+selected.clear(); selected.add(fcA.id); selected.add(fcB.id);
+actions.bindSelected();
+const fcGrp = groups[0];
+actions.setCollapsedOf(fcP, true);
+ok(fcP.collapsed === true, '准备：父节点处于折叠状态');
+
+view.x = 0; view.y = 0; view.k = 1;
+const fcStart = { clientX: fcA.x + 10, clientY: fcA.y + 10 };
+const fcTarget = { clientX: fcP.x + 20, clientY: fcP.y + 20 };
+fcA.el.dispatch('pointerdown', {
+  button: 0, pointerId: 1, shiftKey: false,
+  clientX: fcStart.clientX, clientY: fcStart.clientY, target: fcA.el,
+});
+win.dispatch('pointermove', { buttons: 1, pointerId: 1, clientX: fcTarget.clientX, clientY: fcTarget.clientY });
+win.dispatch('pointerup', { pointerId: 1, clientX: fcTarget.clientX, clientY: fcTarget.clientY });
+ok(fcP.collapsed === false, '把组拖到折叠节点后父节点自动展开，不折叠新拖入的组');
+ok(links.some(l => l.parent === fcP.id && l.child === fcA.id), '组代表挂到新父级');
+ok(fcA.el.style.display !== 'none' && fcB.el.style.display !== 'none',
+  '拖动后组成员都在外面且显示，不被拆开');
+ok(fcGrp.el && fcGrp.el.style.display !== 'none', '拖动后组框仍可见');
+
+const fcBoxW = parseFloat(fcGrp.el.style.width), fcBoxH = parseFloat(fcGrp.el.style.height);
+actions.setCollapsedOf(fcP, true);
+ok(fcA.el.style.display === 'none' && fcB.el.style.display === 'none',
+  '折叠父节点时整组成员一起隐藏');
+ok(fcGrp.el.style.display === 'none', '整组隐藏时组框一起隐藏');
+actions.setCollapsedOf(fcP, false);
+ok(fcA.el.style.display !== 'none' && fcB.el.style.display !== 'none' && fcGrp.el.style.display !== 'none',
+  '展开父节点后整组成员与组框一起恢复');
+ok(Math.abs(parseFloat(fcGrp.el.style.width) - fcBoxW) < 0.5
+  && Math.abs(parseFloat(fcGrp.el.style.height) - fcBoxH) < 0.5,
+  '整组隐藏再展开后组框尺寸稳定，不会被拆组拉变形',
+  { before: [fcBoxW, fcBoxH], after: [parseFloat(fcGrp.el.style.width), parseFloat(fcGrp.el.style.height)] });
+
+S0.settings.mode = 'manual';
+actions.setCollapsedOf(fcP, true);
+ok(fcA.el.style.display === 'none' && fcGrp.el.style.display === 'none',
+  '手动模式折叠时整组与组框同样一起隐藏');
+actions.setCollapsedOf(fcP, false);
+ok(fcA.el.style.display !== 'none' && fcGrp.el.style.display !== 'none',
+  '手动模式展开后整组与组框恢复');
+S0.settings.mode = 'auto';
+
+actions.setCollapsedOf(fcP, true);
+const fcNew = actions.addTextNode(0, 0, 'FN', fcP);
+ok(fcP.collapsed === false && fcNew.el.style.display !== 'none',
+  '向折叠节点新建子节点也会自动展开，不把新节点藏起来');
+
+actions.setCollapsedOf(fcP, true);
+const fcRel = actions.addTextNode(0, 0, 'FR2', null);
+actions.enterMode('parent');
+fcP.el.dispatch('pointerdown', { button: 0, target: fcP.el });
+fcRel.el.dispatch('pointerdown', { button: 0, target: fcRel.el });
+ok(fcP.collapsed === false
+  && links.some(l => l.parent === fcP.id && l.child === fcRel.id)
+  && fcRel.el.style.display !== 'none',
+  '连父子到折叠节点时也会自动展开父节点');
 
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

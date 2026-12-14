@@ -14,7 +14,7 @@ export function configureHistory(h) { Object.assign(hooks, h); }
 
 const snapCard = c => { const o = { id: c.id }; for (const f of FIELDS) o[f] = c[f]; return o; };
 const snapLinks = () => links.map(l => ({ parent: l.parent, child: l.child }));
-const snapGroups = () => groups.map(g => ({ id: g.id, members: g.members.slice() }));
+const snapGroups = () => groups.map(g => ({ id: g.id, rep: g.rep, members: g.members.slice() }));
 
 function preImage() {
   const map = new Map();
@@ -111,7 +111,7 @@ function apply(patch, dir) {
     if (groupSet) {
       for (const g of groups) if (g.el) g.el.remove();
       groups.length = 0;
-      for (const g of groupSet) groups.push({ id: g.id, members: g.members.slice() });
+      for (const g of groupSet) groups.push({ id: g.id, rep: g.rep, members: g.members.slice() });
     }
     for (const id of [...selected]) if (!cards.some(c => c.id === id)) selected.delete(id);
     hooks.after();

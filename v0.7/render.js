@@ -3,7 +3,7 @@ import { cards, links, groups, selected, view, state, cardById } from './state.j
 import { cardHeight, AUTO_WIDTH_MAX, ONE_CHAR_WIDTH } from './measure.js';
 import { renderMarkdown } from './markdown.js';
 import { enhanceMarkdown } from './md-enhance.js';
-import { descendantsOf, hiddenSet, childLinkOf } from './graph.js';
+import { descendantsOf, hiddenSet, childLinkOf, isGroupRep } from './graph.js';
 import { scheduleSave, loadAsset } from './io.js';
 import { withHistory } from './history.js';
 
@@ -67,6 +67,11 @@ function cardShell(card, cls) {
   el.style.top = card.y + 'px';
   world.appendChild(el);
   card.el = el;
+  const badge = document.createElement('div');
+  badge.className = 'group-rep-badge';
+  badge.textContent = '组代表';
+  badge.title = '组代表：组外父子关系只连接这个节点';
+  el.appendChild(badge);
   return el;
 }
 
@@ -214,6 +219,7 @@ export function applyPositions() {
 
 // ---------- 绑定组 ----------
 export function renderGroupsLayer() {
+  for (const c of cards) if (c.el) c.el.classList.toggle('is-group-rep', isGroupRep(c.id));
   for (const g of groups) {
     if (!g.el) { g.el = document.createElement('div'); g.el.className = 'group'; world.appendChild(g.el); }
     positionGroup(g);
@@ -223,8 +229,10 @@ export function renderGroupsLayer() {
 export function positionGroup(g) {
   const members = g.members.map(cardById).filter(m => m && m.el);
   if (!members.length) { if (g.el) g.el.style.display = 'none'; return; }
+  const visible = members.filter(m => m.el.style.display !== 'none');
+  if (!visible.length) { if (g.el) g.el.style.display = 'none'; return; }
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const m of members) {
+  for (const m of visible) {
     minX = Math.min(minX, m.x); minY = Math.min(minY, m.y);
     maxX = Math.max(maxX, m.x + m.w); maxY = Math.max(maxY, m.y + cardHeight(m));
   }
@@ -305,6 +313,8 @@ export function refreshVisibility() {
       badge.textContent = '+' + n;
     } else if (badge) badge.remove();
   }
+  // 组框跟随成员可见性：整组被折叠藏住时一并隐藏，手动模式也能立即生效
+  for (const g of groups) if (g.el) positionGroup(g);
   redrawEdges();
 }
 

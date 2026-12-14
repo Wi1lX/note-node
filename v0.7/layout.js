@@ -8,7 +8,7 @@ const groupIndexOf = (groups, id) => groups.find(g => g.members.indexOf(id) >= 0
 const unitKeyOf = (groups, id) => { const g = groupIndexOf(groups, id); return g ? 'G:' + g.id : 'N:' + id; };
 
 /** 被折叠节点藏起来的全部子孙。 */
-export function hiddenIds(cards, links) {
+export function hiddenIds(cards, links, groups = []) {
   const kids = new Map();
   for (const l of links) {
     if (!kids.has(l.parent)) kids.set(l.parent, []);
@@ -25,6 +25,15 @@ export function hiddenIds(cards, links) {
       const next = kids.get(id);
       if (next) for (const n of next) stack.push(n);
     }
+  }
+  // 绑定组按整体隐藏：任意成员被折叠藏起来，整组都不参与排版
+  const queue = [...hidden];
+  for (let i = 0; i < queue.length; i++) {
+    const id = queue[i];
+    const g = groupIndexOf(groups, id);
+    if (g) for (const m of g.members) if (!hidden.has(m)) { hidden.add(m); queue.push(m); }
+    const next = kids.get(id);
+    if (next) for (const n of next) if (!hidden.has(n)) { hidden.add(n); queue.push(n); }
   }
   return hidden;
 }
@@ -45,7 +54,7 @@ function subtreeTopY(u) {
 export function tidyLayout(cards, links, groups, measure, scopeRootId, opts) {
   const mode = opts && opts.mode === 'compact' ? 'compact' : 'columns';
   if (!cards.length) return false;
-  const hidden = hiddenIds(cards, links);
+  const hidden = hiddenIds(cards, links, groups);
   const visible = cards.filter(c => !hidden.has(c.id));
   if (!visible.length) return false;
 
@@ -148,11 +157,17 @@ export function tidyLayout(cards, links, groups, measure, scopeRootId, opts) {
     while (stack.length) {
       const id = stack.pop();
       if (shifted.has(id)) continue;
-      shifted.add(id);
-      const dc = cards.find(x => x.id === id);
-      if (dc) { dc.x += mx; dc.y += my; }
-      const next = kids.get(id);
-      if (next) for (const n of next) stack.push(n);
+      // 绑定组一起平移：被折叠藏住的组也必须保持内部相对位置，
+      // 否则展开后组框会缩水/变形（代表随父移动、成员留在原地）。
+      const g = groupIndexOf(groups, id);
+      for (const mid of g ? g.members : [id]) {
+        if (shifted.has(mid)) continue;
+        shifted.add(mid);
+        const dc = cards.find(x => x.id === mid);
+        if (dc) { dc.x += mx; dc.y += my; }
+        const next = kids.get(mid);
+        if (next) for (const n of next) stack.push(n);
+      }
     }
   }
   return true;

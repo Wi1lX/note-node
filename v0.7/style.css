@@ -194,6 +194,14 @@ body.show-groups .group { display:block; }
 .group-label { position:absolute; left:0; top:-18px; font-size:10px; color:#7a8fb5;
   background:#12161f; padding:1px 6px; border-radius:4px; white-space:nowrap; }
 
+/* 组代表标记：默认隐藏，和组框一样在设置中控制 */
+.group-rep-badge { display:none; position:absolute; left:10px; top:-10px; z-index:2;
+  font-size:10px; line-height:1; padding:3px 7px; border-radius:99px;
+  background:#3a2f18; color:#ffd48a; border:1px solid #8a6a32;
+  white-space:nowrap; pointer-events:none; }
+body.show-group-reps .card.is-group-rep .group-rep-badge { display:block; }
+body.show-group-reps .card-image.is-group-rep { overflow:visible; }
+
 /* 收起角标 */
 .fold-badge { position:absolute; right:-10px; top:-10px; font-size:10px; line-height:1;
   padding:3px 6px; border-radius:99px; background:#23304a; color:#9fb4e8;
@@ -257,3 +265,27 @@ body.settings-open #stage { pointer-events:none; }
 .search-item mark { background:#3a4a6b; color:#fff; border-radius:2px; }
 .search-empty { font-size:12px; color:#6d7b93; padding:10px; }
 .search-hint { font-size:11px; color:#5f6b85; padding-top:6px; }
+.search-item .s-path { font-size:11px; color:#6f7f9c; margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+/* 移动到文件夹弹窗 */
+.move-layer { position:fixed; inset:0; z-index:140; background:#00000080;
+  display:flex; align-items:center; justify-content:center; }
+.move-panel { width:420px; max-width:calc(100vw - 40px); background:#151a23;
+  border:1px solid #2b3344; border-radius:12px; padding:18px 20px;
+  box-shadow:0 20px 50px #0009; }
+.move-title { font-size:15px; color:#e8ecf4; margin-bottom:8px; font-weight:600; }
+.move-sub { font-size:12px; color:#8fa1bd; line-height:1.5; margin-bottom:10px; }
+.move-list { max-height:240px; overflow:auto; padding:8px; background:#0f141d;
+  border:1px solid #232a38; border-radius:8px; }
+.move-item { display:flex; align-items:center; gap:8px; padding:6px 6px;
+  border-radius:6px; font-size:12px; color:#c3cde2; cursor:pointer; }
+.move-item:hover { background:#1b2434; }
+.move-check { margin:0; width:13px; height:13px; accent-color:#7c9cff; cursor:pointer; }
+.move-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.move-acts { display:flex; justify-content:flex-end; gap:8px; margin-top:16px; }
+.move-acts button { background:#232a3a; color:#dfe6f5; border:1px solid #3a4560;
+  border-radius:8px; padding:7px 14px; cursor:pointer; font:inherit; font-size:13px; }
+.move-acts button:hover { background:#2c3549; }
+.move-acts button:disabled { opacity:.4; cursor:not-allowed; }
+.move-acts button.move-ok { border-color:#3b5bb5; background:#2f4480; color:#eaf0ff; }
+.move-acts button.move-ok:hover:not(:disabled) { background:#38529a; }

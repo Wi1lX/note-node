@@ -50,7 +50,7 @@ export function serialize() {
       return base;
     }),
     links: links.map(l => ({ parent: l.parent, child: l.child })),
-    groups: groups.map(g => ({ id: g.id, members: g.members.slice() })),
+    groups: groups.map(g => ({ id: g.id, rep: g.rep, members: g.members.slice() })),
   });
 }
 
@@ -141,6 +141,39 @@ export async function listTree() {
   return (await listCanvases()).map(c => ({
     kind: 'canvas', id: c.id, name: c.name, path: c.id, updated: c.updated || 0,
   }));
+}
+
+/** 全库搜索：桌面端由 Rust 扫描所有画布（含 md/ 长文档）；浏览器模式扫描 localStorage 里的画布。 */
+export async function searchCanvases(query) {
+  if (IS_TAURI) return (await tauriCmd('search_canvases', { query })) || [];
+  const q = String(query || '').trim().toLowerCase();
+  if (!q) return [];
+  const out = [];
+  for (const id of readIndex()) {
+    let data;
+    try { data = JSON.parse(localStorage.getItem(CANVAS + id) || 'null'); } catch (e) { continue; }
+    if (!data || !Array.isArray(data.cards)) continue;
+    const canvasName = data.name || id;
+    for (const c of data.cards) {
+      const isImage = c.type === 'image';
+      let title, body;
+      if (isImage) {
+        const raw = String(c.title || '').trim();
+        body = raw;
+        title = raw || '图片';
+      } else {
+        body = String(c.text || '');
+        const line = (body.split(/\r?\n/).find(l => l.trim()) || '').trim().replace(/^#{1,6}\s+/, '');
+        title = line || '未命名';
+      }
+      if (!title.toLowerCase().includes(q) && !body.toLowerCase().includes(q)) continue;
+      out.push({
+        canvasId: id, canvasName, canvasPath: id, cardId: c.id,
+        kind: c.type || 'text', title, text: body,
+      });
+    }
+  }
+  return out;
 }
 
 // ---------- 目录树操作（桌面端真实文件系统；浏览器仅支持扁平画布） ----------

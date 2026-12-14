@@ -9,6 +9,7 @@ import { attachDrag, attachResize } from './actions.js';
 import { cardHeight } from './measure.js';
 import { copyAsset, scheduleSave, toast } from './io.js';
 import { withHistory } from './history.js';
+import { groupRepId, groupRepOf, normalizeGroup } from './graph.js';
 
 const PREFIX = 'note-node-tree:v1:';
 
@@ -69,7 +70,7 @@ export function buildTreePayload(ids) {
   const linksOut = links.filter(l => orderSet.has(l.parent) && orderSet.has(l.child))
     .map(l => ({ parent: l.parent, child: l.child }));
   const groupsOut = groups.filter(g => g.members.length && g.members.every(m => orderSet.has(m)))
-    .map(g => ({ id: g.id, members: g.members.slice() }));
+    .map(g => ({ id: g.id, rep: groupRepOf(g), members: g.members.slice() }));
   // 纯文本大纲：外部编辑器也能看懂。
   const childMap = new Map();
   for (const l of linksOut) {
@@ -199,8 +200,11 @@ export async function pasteTreePayload(payload) {
   const dx = Math.round(cx - (minX + maxX) / 2);
   const dy = Math.round(cy - (minY + maxY) / 2);
 
-  const parentCard = [...selected].map(id => cardById(id)).find(c => c) || cardById(state.ROOT_ID);
+  const parentCard = [...selected].map(id => cardById(groupRepId(id))).find(c => c)
+    || cardById(state.ROOT_ID)
+    && cardById(groupRepId(state.ROOT_ID));
   const addedCards = [];
+  const addedGroups = [];
   let addedGroupCount = 0;
 
   withHistory('粘贴节点树', () => {
@@ -229,6 +233,7 @@ export async function pasteTreePayload(payload) {
       if (parent != null && child != null) links.push({ parent, child });
     }
     if (parentCard) {
+      if (parentCard.collapsed) parentCard.collapsed = false;   // 粘贴的节点不能被折叠藏住
       for (const r of payload.roots || []) {
         const nid = idMap.get(r);
         if (nid != null) links.push({ parent: parentCard.id, child: nid });
@@ -237,10 +242,15 @@ export async function pasteTreePayload(payload) {
     for (const g of payload.groups || []) {
       const members = g.members.map(m => idMap.get(m)).filter(m => m != null);
       if (members.length >= 2) {
-        groups.push({ id: 'g' + (++state.seq), members });
+        const mappedRep = idMap.get(g.rep);
+        const rep = members.includes(mappedRep) ? mappedRep : members[0];
+        const group = { id: 'g' + (++state.seq), rep, members };
+        groups.push(group);
+        addedGroups.push(group);
         addedGroupCount++;
       }
     }
+    for (const g of addedGroups) normalizeGroup(g);
   });
 
   for (const c of addedCards) {

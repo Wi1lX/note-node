@@ -11,6 +11,7 @@ let batch = false;
 let checked = new Set();
 let menuEl = null;
 let modalCleanup = null;
+let moveCleanup = null;
 
 function loadExpanded() {
   try {
@@ -44,6 +45,13 @@ export function initTree(h) {
 
 const esc = s => String(s == null ? '' : s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const parentOfPath = p => { const i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); };
+
+function topLevelPaths(paths) {
+  const uniq = [...new Set((paths || []).filter(p => byPath.has(p)))];
+  return uniq
+    .filter(p => !uniq.some(o => o !== p && p.startsWith(o + '/')))
+    .sort((a, b) => a.localeCompare(b));
+}
 
 function flatten(entries) {
   const out = [];
@@ -188,6 +196,14 @@ export async function treeDelete() {
   if (handlers.onDelete) await handlers.onDelete(paths);
 }
 
+export function treeMove() {
+  const sources = batch
+    ? topLevelPaths([...checked])
+    : topLevelPaths(selectedPath ? [selectedPath] : (state.currentPath ? [state.currentPath] : []));
+  if (!sources.length) return toast('先选中要移动的画布或文件夹');
+  showMoveDialog(sources);
+}
+
 export function treeToggleBatch() {
   batch = !batch;
   if (!batch) checked.clear();
@@ -255,9 +271,18 @@ function showMenu(x, y, e) {
   const folder = e ? targetFolderPath() : '';
   addMenuButton('新建画布', () => handlers.onNewCanvas && handlers.onNewCanvas(folder));
   addMenuButton('新建文件夹', () => handlers.onNewFolder && handlers.onNewFolder(folder));
+  const moveSources = batch && checked.size
+    ? topLevelPaths(e && !checked.has(e.path) ? [e.path] : [...checked])
+    : (e ? [e.path] : (selectedPath ? [selectedPath] : []));
+  if (moveSources.length) {
+    addMenuButton(moveSources.length > 1 ? `移动选中的 ${moveSources.length} 项…` : '移动到…', () => showMoveDialog(moveSources));
+  }
   if (e) {
     addMenuButton('重命名', () => startRename(e.path));
-    addMenuButton('删除', () => handlers.onDelete && handlers.onDelete([e.path]), true);
+  }
+  if (moveSources.length) {
+    addMenuButton(moveSources.length > 1 ? `删除 ${moveSources.length} 项` : '删除',
+      () => handlers.onDelete && handlers.onDelete(moveSources), true);
   }
   document.body.appendChild(menuEl);
 }
@@ -384,8 +409,98 @@ async function onDrop(ev) {
   }
   if (parentOfPath(src) === dest) return;
   try {
-    if (handlers.onMove) await handlers.onMove(src, dest);
+    if (handlers.onMove) await handlers.onMove([src], dest);
   } catch (err) { toast('移动失败: ' + err); }
+}
+
+function hideMoveDialog() {
+  if (moveCleanup) { moveCleanup(); moveCleanup = null; }
+}
+
+/** 选择目标文件夹的弹窗：批量复选框、右键菜单和“移动到”按钮共用。 */
+function showMoveDialog(paths) {
+  const sources = topLevelPaths(paths);
+  if (!sources.length) { toast('先选中要移动的画布或文件夹'); return; }
+  hideMenu();
+  hideMoveDialog();
+  const invalidDest = dest => sources.some(s => dest === s || dest.startsWith(s + '/'));
+  const folders = flatten(tree).filter(e => e.kind === 'folder');
+  const options = [{ path: '', label: '根目录（canvases/）', depth: 0 }]
+    .concat(folders.map(e => ({ path: e.path, label: e.path, depth: e.path.split('/').length - 1 })))
+    .filter(d => !invalidDest(d.path))
+    .filter(d => !sources.every(s => parentOfPath(s) === d.path));
+  if (!options.length) { toast('没有可移动到的目标文件夹'); return; }
+
+  const layer = document.createElement('div');
+  layer.className = 'move-layer';
+  layer.innerHTML = '<div class="move-panel" role="dialog" aria-modal="true">'
+    + `<div class="move-title">移动 ${sources.length} 项到…</div>`
+    + '<div class="move-sub">选择目标文件夹。只显示文件夹，md/png 等画布内部文件不会参与移动。</div>'
+    + '<div class="move-list"></div>'
+    + '<div class="move-acts"><button type="button" class="move-cancel">取消</button>'
+    + '<button type="button" class="move-ok" disabled>移动</button></div></div>';
+  const list = layer.querySelector('.move-list');
+  const okBtn = layer.querySelector('.move-ok');
+  const cancelBtn = layer.querySelector('.move-cancel');
+  for (const d of options) {
+    const label = document.createElement('label');
+    label.className = 'move-item';
+    label.style.paddingLeft = (10 + d.depth * 16) + 'px';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.className = 'move-check';
+    input.value = d.path;
+    const textEl = document.createElement('span');
+    textEl.className = 'move-name';
+    textEl.textContent = d.label;
+    textEl.title = d.path || 'canvases/';
+    label.appendChild(input);
+    label.appendChild(textEl);
+    list.appendChild(label);
+  }
+  list.addEventListener('change', ev => {
+    const box = ev.target;
+    if (!box || !box.classList || !box.classList.contains('move-check')) return;
+    const checks = list.querySelectorAll('.move-check');
+    checks.forEach(c => { if (c !== box) c.checked = false; });
+    okBtn.disabled = ![...checks].some(c => c.checked);
+  });
+
+  const onKey = ev => {
+    if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); finish(false); }
+    else if (ev.key === 'Enter' && !okBtn.disabled) { ev.preventDefault(); ev.stopPropagation(); finish(true); }
+  };
+  const onBackdrop = ev => { if (ev.target === layer) finish(false); };
+  const cleanup = () => {
+    window.removeEventListener('keydown', onKey, true);
+    layer.removeEventListener('mousedown', onBackdrop);
+    document.body.classList.remove('modal-open');
+    layer.remove();
+  };
+  const finish = ok => {
+    if (!moveCleanup) return;
+    let dest = '';
+    if (ok) {
+      const picked = list.querySelector('.move-check:checked');
+      if (!picked) return;
+      dest = picked.value;
+    }
+    moveCleanup = null;
+    cleanup();
+    if (ok) {
+      Promise.resolve()
+        .then(() => handlers.onMove && handlers.onMove(sources, dest))
+        .catch(err => toast('移动失败: ' + err));
+    }
+  };
+  moveCleanup = cleanup;
+  document.body.appendChild(layer);
+  document.body.classList.add('modal-open');
+  window.addEventListener('keydown', onKey, true);
+  layer.addEventListener('mousedown', onBackdrop);
+  okBtn.addEventListener('click', () => finish(true));
+  cancelBtn.addEventListener('click', () => finish(false));
+  if (okBtn.focus) okBtn.focus();
 }
 
 export function confirmDialog({ title = '确认', message = '', items = [], confirmText = '删除', danger = true } = {}) {
