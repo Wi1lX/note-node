@@ -531,6 +531,25 @@ fn main() {
     let udf = webview_data_dir();
     boot_log(&format!("webview data dir: {:?}", udf));
 
+    // 诊断用：把内嵌的前端资源原样导出（node-note.exe --dump-assets <目录>）
+    if let Some(pos) = std::env::args().position(|a| a == "--dump-assets") {
+        let dir = PathBuf::from(std::env::args().nth(pos + 1).unwrap_or_else(|| ".".into()));
+        let ctx: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        let mut n = 0usize;
+        for (name, bytes) in ctx.assets.iter() {
+            let rel = name.trim_start_matches('/');
+            let p = dir.join(rel);
+            if let Some(parent) = p.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            if fs::write(&p, &bytes).is_ok() {
+                n += 1;
+            }
+        }
+        println!("dumped {} assets to {:?}", n, dir);
+        std::process::exit(0);
+    }
+
     // 给自动迁移留一个无界面入口：node-note.exe --migrate-only
     if std::env::args().any(|a| a == "--migrate-only") {
         match migrate_inner() {
