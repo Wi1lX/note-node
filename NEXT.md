@@ -1,6 +1,6 @@
 # NEXT · 节点笔记 Node（交接状态）
 
-> 更新：2026-12-15 03:10 · 版本 0.7.0（数据格式 1）
+> 更新：2026-12-15 03:30 · 版本 0.7.0（数据格式 1）
 
 ## 一句话现状
 
@@ -33,6 +33,7 @@ Windows 桌面版可用：无限画布 + 文本/图片节点 + 绑定 + 父子 +
 | `v0.7/tests/layout.mjs` | 布局专项，22 项，`node tests/layout.mjs` |
 | `v0.7/tests/server.mjs` | 预览服务器自检，9 项，`node tests/server.mjs` |
 | `v0.7/tests/storage.mjs` | 存储布局专项，17 项，`node tests/storage.mjs` |
+| `v0.7/tests/codecopy.mjs` | Markdown 代码块复制按钮专项，5 项，`node tests/codecopy.mjs` |
 | `desktop/src-tauri/src/main.rs` | Rust：文件读写、开窗口 |
 | `desktop/src-tauri/tauri.conf.json` | 窗口配置；前端指向 `../../v0.7` |
 | `desktop/src-tauri/icons/` | 图标 |
@@ -171,7 +172,8 @@ D:\Code\Practice\DSH_project\note-node\App\node-note.exe
 - **永久删除 + 二次确认**：删除画布或文件夹前弹应用内确认框（列出受影响的画布），批量删除直接删除目录，不提供应用内回收站；删除前等待排队保存完成。
 - **节点树剪贴板**：Ctrl+C 复制选中节点及后代，Ctrl+V 跨画布粘贴；节点用新 id，正文 `(node:ID)` 链接重映射，图片复制到目标画布 `png/`，失败保留原引用并提示；剪贴板同时写 HTML 和缩进文本大纲。
 - **保存安全**：长文档/md 写入失败不再更新已保存缓存、也不继续写 `canvas.json`；加载 md 失败直接报错而不是当成空文本；`cleanupNodeFiles` 不再删除可见引用之外的 md；Rust 写 `canvas.json` 改为原子写入（临时文件 + ReplaceFile/MoveFileEx）；重命名/移动画布时根节点若等于旧画布名则同步新名。
-- **测试**：smoke 159、markdown 37、layout 22、importers 10、server 9、storage 17（共 254），Rust `tree_ops_roundtrip` 1 项通过；release GNU 构建成功并部署 `App/node-note.exe`（2026-12-15 03:09）。
+- **Markdown 代码块复制**：普通代码块右上角新增「复制」按钮，点击复制代码原文，成功后显示「已复制」；Mermaid 渲染失败的源码块同样支持；代码块不再触发卡片拖动。
+- **测试**：smoke 159、markdown 37、layout 22、importers 10、server 9、storage 17、codecopy 5（共 259），Rust `tree_ops_roundtrip` 1 项通过；release GNU 构建成功并部署 `App/node-note.exe`（2026-12-15 03:29）。
 
 
 ## 后续（v0.7 尾声）

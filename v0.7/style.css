@@ -100,6 +100,14 @@ body.modal-open #stage, body.modal-open #side, body.modal-open #bar { pointer-ev
 .body-text code { background:#0e131c; border:1px solid #2a3345; border-radius:4px; padding:1px 5px; font-size:.92em; }
 .body-text pre { background:#0e131c; border:1px solid #2a3345; border-radius:8px; padding:8px 10px; overflow:auto; }
 .body-text pre code { background:none; border:0; padding:0; }
+.body-text .code-block { position:relative; margin:6px 0; }
+.body-text .code-block > pre { margin:0; padding-right:58px; }
+.body-text .code-copy { position:absolute; top:6px; right:6px; z-index:1; cursor:pointer;
+  font:inherit; font-size:11px; line-height:1.4; color:#b9c6dc; background:#1b2333;
+  border:1px solid #35415a; border-radius:5px; padding:2px 7px; opacity:.78;
+  user-select:none; transition:opacity .15s, color .15s, border-color .15s; }
+.body-text .code-copy:hover, .body-text .code-copy:focus-visible { opacity:1; color:#dfe8fa; border-color:#566887; outline:none; }
+.body-text .code-copy.copied { color:#8fe3b0; border-color:#3d7a57; }
 .body-text blockquote { margin:6px 0; padding:4px 10px; border-left:3px solid #3a4763; color:#b9c6dc; }
 .body-text hr { border:0; border-top:1px solid #2a3345; margin:10px 0; }
 .body-text table { border-collapse:collapse; margin:6px 0; font-size:.94em; }

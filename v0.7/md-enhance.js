@@ -8,6 +8,65 @@ let katexPromise = null;
 let mermaidPromise = null;
 let mermaidSeq = 0;
 
+async function copyTextToClipboard(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (e) { /* 回退到 execCommand */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0';
+  document.body.appendChild(ta);
+  ta.focus();
+  if (ta.select) ta.select();
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch (e) {}
+  ta.remove();
+  return ok;
+}
+
+function decorateCodeBlock(pre) {
+  if (!pre || !pre.parentElement) return;
+  if (pre.parentElement.classList && pre.parentElement.classList.contains('code-block')) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'code-block';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'code-copy';
+  btn.textContent = '复制';
+  btn.title = '复制代码';
+  btn.setAttribute('aria-label', '复制代码');
+  btn.draggable = false;
+  let resetTimer = null;
+  btn.addEventListener('pointerdown', ev => ev.stopPropagation());
+  btn.addEventListener('mousedown', ev => ev.stopPropagation());
+  btn.addEventListener('click', async ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    const code = pre.querySelector('code') || pre;
+    const ok = await copyTextToClipboard(code.textContent || '');
+    clearTimeout(resetTimer);
+    btn.textContent = ok ? '已复制' : '复制失败';
+    btn.classList.toggle('copied', ok);
+    resetTimer = setTimeout(() => {
+      btn.textContent = '复制';
+      btn.classList.remove('copied');
+    }, 1200);
+  });
+  pre.parentElement.insertBefore(wrap, pre);
+  wrap.appendChild(pre);
+  wrap.appendChild(btn);
+}
+
+function enhanceCodeBlocks(body) {
+  for (const pre of [...body.querySelectorAll('pre')]) {
+    if (pre.querySelector('code.language-mermaid')) continue;
+    decorateCodeBlock(pre);
+  }
+}
+
 function loadScript(src) {
   if (scriptCache.has(src)) return scriptCache.get(src);
   const p = new Promise((resolve, reject) => {
@@ -149,6 +208,7 @@ function enhanceMermaid(body) {
         preBack.classList.add('mermaid-error');
         preBack.title = String(err && err.message || err);
         host.replaceWith(preBack);
+        decorateCodeBlock(preBack);
       }
     }
   }).catch(() => {
@@ -159,6 +219,7 @@ function enhanceMermaid(body) {
 /** 在 Markdown HTML 插入 DOM 后调用：异步补齐图片、公式、图表。 */
 export function enhanceMarkdown(body) {
   if (!body) return;
+  enhanceCodeBlocks(body);
   enhanceImages(body);
   enhanceMath(body);
   enhanceMermaid(body);
