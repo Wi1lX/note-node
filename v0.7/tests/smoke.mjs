@@ -971,5 +971,22 @@ ok(fcP.collapsed === false
   && fcRel.el.style.display !== 'none',
   '连父子到折叠节点时也会自动展开父节点');
 
+console.log('\n[43] 右键拖动画布：节点覆盖处也能平移');
+view.x = 0; view.y = 0; view.k = 1;
+const panCard = cards[0];
+const panCardX = panCard.x, panCardY = panCard.y;
+const fakeCardTarget = { closest: sel => (sel === '.card' ? panCard.el : null) };
+stageEl.dispatch('pointerdown', { button: 2, target: fakeCardTarget, pointerId: 9, clientX: 100, clientY: 100 });
+win.dispatch('pointermove', { buttons: 2, pointerId: 9, clientX: 130, clientY: 140 });
+win.dispatch('pointerup', { pointerId: 9, clientX: 130, clientY: 140 });
+ok(view.x === 30 && view.y === 40, '右键在节点上按下拖动也能平移画布', { x: view.x, y: view.y });
+ok(panCard.x === panCardX && panCard.y === panCardY, '右键拖动平移不会移动节点');
+
+const vxBefore = view.x, vyBefore = view.y;
+stageEl.dispatch('pointerdown', { button: 1, target: fakeCardTarget, pointerId: 10, clientX: 50, clientY: 50 });
+win.dispatch('pointermove', { buttons: 4, pointerId: 10, clientX: 70, clientY: 80 });
+win.dispatch('pointerup', { pointerId: 10, clientX: 70, clientY: 80 });
+ok(view.x === vxBefore + 20 && view.y === vyBefore + 30, '中键在节点上按下拖动也能平移画布');
+
 console.log('\n结果：' + pass + ' 通过 / ' + fail + ' 失败\n');
 process.exit(fail ? 1 : 0);

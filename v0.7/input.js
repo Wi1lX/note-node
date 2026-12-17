@@ -148,8 +148,14 @@ export function bindStage() {
   });
 
   stage.addEventListener('pointerdown', e => {
-    if (e.target.closest('.card')) return;
-    if (state.relMode !== 'idle') { cancelPickChild(); return; }   // 连父子时点空白 = 放弃
+    const overCard = !!(e.target && e.target.closest && e.target.closest('.card'));
+    // 左键落在卡片上：选择和拖动由卡片自己的监听器处理；
+    // 右键/中键无论是否压在卡片上都要能拖动平移画布（卡片只处理右键双击折叠）。
+    if (overCard) {
+      if (e.button === 0) return;
+    } else if (state.relMode !== 'idle') {
+      cancelPickChild(); return;   // 连父子时点空白 = 放弃
+    }
     if (e.button === 0) return startMarquee(e);
     if (e.button === 1 || e.button === 2) {
       stage.classList.add('panning');
